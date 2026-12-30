@@ -53,7 +53,7 @@
     z-index: 1;
   }
 
-  /* Detection guide box (fallback simple-motion mode only) */
+  /* Detection guide box (simple motion + v8 fusion motion ROI) */
   .roi {
     position: absolute;
     left: 15%;
@@ -309,6 +309,45 @@
   .lg-val { font-size: 12px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
   .lg-val.over { color: var(--accent); }
   .lg-th { font-size: 9px; font-weight: 700; color: #fde047; white-space: nowrap; }
+  /* v8 fusion signal badges: sound ● / motion ● light up for 350ms after a hit */
+  .fusion-badges {
+    position: absolute;
+    left: 72px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 7px 9px;
+    background: rgba(11, 13, 16, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .fusion-badges.hide { display: none; }
+  .f-badge {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #94a3b8;
+    white-space: nowrap;
+  }
+  .f-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.16);
+    transition: background 0.08s, box-shadow 0.08s;
+  }
+  #fusionSoundBadge.on { color: #4ade80; }
+  #fusionSoundBadge.on .f-dot { background: var(--good); box-shadow: 0 0 10px var(--good); }
+  #fusionMotionBadge.on { color: #facc15; }
+  #fusionMotionBadge.on .f-dot { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
   .mode-note {
     display: flex;
     align-items: center;
@@ -348,20 +387,26 @@
   .mode-seg {
     flex: 1;
     display: grid;
-    grid-template-columns: 1fr 1.18fr 1fr;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
   .mode-seg-btn {
     min-height: 42px;
-    padding: 0 4px;
+    padding: 3px 2px;
     border-radius: 10px;
     border: 1px solid #2d3442;
     background: #1c212b;
     color: #cbd5e1;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 800;
-    white-space: nowrap;
+    line-height: 1.15;
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: break-word;
     cursor: pointer;
+  }
+  @media (max-width: 430px) {
+    .mode-seg-btn { font-size: 11.5px; letter-spacing: -0.3px; padding: 3px 1px; }
   }
   .mode-seg-btn.active {
     background: #3a3210;
@@ -458,12 +503,17 @@
       <div id="mgTh" class="lg-th">기준 0.009</div>
     </div>
 
+    <div id="fusionBadges" class="fusion-badges hide">
+      <div class="f-badge" id="fusionSoundBadge"><span class="f-dot"></span>소리</div>
+      <div class="f-badge" id="fusionMotionBadge"><span class="f-dot"></span>동작</div>
+    </div>
+
     <div class="hud-sub">
       <div class="pill" id="rpmDisplay">0 회/분</div>
       <div class="pill" id="statusPill">대기</div>
     </div>
 
-    <div id="diagBar" class="diag-bar">v7 · 초기화 중…</div>
+    <div id="diagBar" class="diag-bar">v8 · 초기화 중…</div>
 
     <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
 
@@ -491,20 +541,21 @@
     <div class="slider-row">
       <span>민감도</span>
       <input id="sens" type="range" min="1" max="10" step="1" value="7">
-      <span id="sensVal">7단계 · 0.009</span>
+      <span id="sensVal">7단계 · 소리0.009 / 동작12</span>
     </div>
 
     <div class="mode-row">
       <div class="mode-seg" id="modeSeg" role="group" aria-label="감지 방식">
+        <button class="mode-seg-btn active" data-mode="fusion" type="button">소리+동작</button>
+        <button class="mode-seg-btn" data-mode="mic" type="button">마이크(소리)</button>
         <button class="mode-seg-btn" data-mode="ai" type="button">AI다리</button>
-        <button class="mode-seg-btn active" data-mode="mic" type="button">마이크(소리)</button>
         <button class="mode-seg-btn" data-mode="simple" type="button">단순움직임</button>
       </div>
-      <button id="beepBtn" class="beep-toggle" type="button">비프: 꺼짐</button>
     </div>
 
     <div class="mic-row">
-      <span id="modeHint" class="mode-hint">'시작'을 누르면 마이크 권한을 요청해요</span>
+      <span id="modeHint" class="mode-hint">소리+동작 융합 · '시작'을 누르면 마이크 권한을 요청해요</span>
+      <button id="beepBtn" class="beep-toggle" type="button">비프: 꺼짐</button>
       <button id="micOnBtn" class="mini-btn" type="button">🎤 마이크 켜기</button>
     </div>
 
@@ -524,7 +575,7 @@
   const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
   const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
   const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-  const APP_VERSION = "v7";
+  const APP_VERSION = "v8";
 
   // iOS Safari: @mediapipe/tasks-vision 0.10.14 GPU(WebGL) delegate often returns empty /
   // broken landmarks, so default to CPU there. Non-iOS tries GPU first, then CPU.
@@ -533,11 +584,31 @@
   const IS_SAFARI = /Safari/.test(UA) && !/Chrome|Chromium|Android|CriOS|FxiOS|EdgiOS/.test(UA);
   const PREFER_CPU = IS_IOS || IS_SAFARI;
 
-  // --- Detection mode: "ai" (legs) | "mic" (landing / rope sound) | "simple" (frame diff) ---
-  // oh chose the microphone sound mode, so it is selected from the first open.
-  let mode = "mic";
+  // --- Detection mode: "fusion" (sound + motion) | "mic" (sound) | "ai" (legs) | "simple" (frame diff) ---
+  // v8: oh asked for sound + motion combined ("소리+동작"), so fusion is selected from the first open.
+  let mode = "fusion";
   let countBeepOn = false;
-  const beepPref = { mic: false, ai: true, simple: true };
+  const beepPref = { fusion: false, mic: false, ai: true, simple: true };
+
+  // --- v8 Fusion (소리+동작): one count needs a mic onset AND a ROI motion hit within 350ms ---
+  const FUSION_WINDOW_MS = 350;      // sound <-> motion pair window
+  const FUSION_COOLDOWN_MS = 200;    // min interval between counted pairs (no double count)
+  let lastSoundHitAt = 0;            // time of the last mic onset hit
+  let lastMotionHitAt = 0;           // time of the last ROI motion hit
+  let fusionLastCountAt = 0;         // time of the last counted pair
+  function modeUsesMic(m) { return m === "mic" || m === "fusion"; }
+  function modeUsesCamera(m) { return m === "ai" || m === "simple" || m === "fusion"; }
+  function fusionRecent(hitAt, now) {
+    if (!hitAt) return false;
+    const dt = now - hitAt;
+    return dt >= 0 && dt <= FUSION_WINDOW_MS;
+  }
+  function resetFusionCountState() {
+    lastSoundHitAt = 0;
+    lastMotionHitAt = 0;
+    fusionLastCountAt = 0;
+    lastFallbackDiff = 0;
+  }
 
   // --- Microphone sound (onset) detection settings ---
   const MIC_RATIO_MAP = { 1: 5.0, 2: 4.2, 3: 3.5, 4: 3.0, 5: 2.5, 6: 2.1, 7: 1.8, 8: 1.5, 9: 1.3, 10: 1.15 };
@@ -620,6 +691,9 @@
   const mgMark = document.getElementById("mgMark");
   const mgVal = document.getElementById("mgVal");
   const mgTh = document.getElementById("mgTh");
+  const fusionBadges = document.getElementById("fusionBadges");
+  const fusionSoundBadge = document.getElementById("fusionSoundBadge");
+  const fusionMotionBadge = document.getElementById("fusionMotionBadge");
   const modeSeg = document.getElementById("modeSeg");
   const beepBtn = document.getElementById("beepBtn");
   const modeHint = document.getElementById("modeHint");
@@ -744,6 +818,15 @@
   }
   function refreshSensLabel() {
     const v = getSens();
+    if (mode === "fusion") {
+      const mt = computeMicThreshold(v);
+      const ft = fallbackThreshMap[v] || 18;
+      const txt = v + "단계 · 소리" + mt.toFixed(3) + " / 동작" + ft;
+      if (sensVal.textContent !== txt) sensVal.textContent = txt;
+      if (mgTh) mgTh.textContent = "기준 " + mt.toFixed(3);
+      if (mgMark) mgMark.style.bottom = (micMeterFrac(mt) * 100).toFixed(1) + "%";
+      return;
+    }
     if (mode === "mic") {
       const mt = computeMicThreshold(v);
       const txt = v + "단계 · " + mt.toFixed(3);
@@ -916,7 +999,8 @@
     // speaker tones are never counted as jumps. Quiet gaps between ticks are still
     // sampled into the noise floor inside processMicEnergy().
     resetMicCountState();
-    if (mode === "mic") {
+    resetFusionCountState();
+    if (modeUsesMic(mode)) {
       micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_COUNTDOWN_MS + MIC_AFTER_GO_MS);
     }
     showCountdown("3", false);
@@ -930,10 +1014,12 @@
       if (next === "GO") {
         countdownActive = false;
         showCountdown("시작!", true);
-        if (mode === "mic") {
+        if (modeUsesMic(mode)) {
           micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_AFTER_GO_MS);
           micArmed = true;
           micLastCountAt = 0;
+          lastSoundHitAt = 0;
+          lastMotionHitAt = 0;
         }
         playBell(0.45);
         beginTimer();
@@ -1034,10 +1120,12 @@
       updateModeUi();
       render();
       updateStatus();
+      updateModeNote();
     } catch (e) {
       camError = true;
       updateModeUi();
       updateStatus();
+      updateModeNote();
     }
   }
 
@@ -1048,7 +1136,7 @@
     startCamera();
   });
 
-  // --- Mode UI (3-way: AI다리 / 마이크(소리) / 단순움직임) ---
+  // --- Mode UI (4-way: 소리+동작 / 마이크(소리) / AI다리 / 단순움직임) ---
   function updateModeUi() {
     if (modeSeg) {
       const btns = modeSeg.querySelectorAll(".mode-seg-btn");
@@ -1063,12 +1151,23 @@
       if (beepBtn.textContent !== label) beepBtn.textContent = label;
       beepBtn.classList.toggle("on", !!countBeepOn);
     }
-    if (micOnBtn) micOnBtn.classList.toggle("hide", !(mode === "mic" && !micReady && !micError && !micStarting));
+    if (micOnBtn) micOnBtn.classList.toggle("hide", !(modeUsesMic(mode) && !micReady && !micError && !micStarting));
     if (flipBtn) flipBtn.style.display = (mode === "mic") ? "none" : "";
-    if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && camError));
+    // In fusion a denied camera does not cover the screen: the sound-only state is shown
+    // by the hint, the canvas pill and the note (with a retry button).
+    if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && mode !== "fusion" && camError));
     if (modeHint) {
       let hint;
-      if (mode === "mic") {
+      if (mode === "fusion") {
+        if (!micReady && micStarting) hint = "마이크 권한을 기다리는 중…";
+        else if (micReady && stream) hint = "소리와 동작이 0.35초 안에 함께 오면 +1 · " + (countBeepOn ? "카운트 비프 켜짐" : "비프 꺼짐(자기 소리 차단)");
+        else if (micReady && camError) hint = "⚠ 카메라 꺼짐 · 동작 없이 소리만으로 세려면 '마이크(소리)' 모드로 바꿔 주세요";
+        else if (micReady) hint = "카메라 여는 중… · 소리+동작";
+        else if (micError && camError) hint = "⚠ 카메라·마이크 권한이 필요해요 (아래 '다시 시도')";
+        else if (micError) hint = "⚠ 마이크 꺼짐 · 소리와 동작을 함께 세려면 마이크를 허용해 주세요";
+        else if (stream) hint = "소리+동작 융합 · '시작'을 누르면 마이크 권한을 요청해요";
+        else hint = "카메라 여는 중… · '🎤 마이크 켜기'로 소리를 켜 주세요";
+      } else if (mode === "mic") {
         if (micReady) hint = "🎤 마이크 켜짐 · " + (countBeepOn ? "카운트 비프 켜짐" : "카운트 비프 꺼짐(자기 소리 차단)");
         else if (micStarting) hint = "마이크 권한을 기다리는 중…";
         else if (micError) hint = "⚠ 마이크 권한을 허용해 주세요 (아래 '마이크 다시 시도')";
@@ -1087,7 +1186,24 @@
     let txt = "";
     let btnTxt = "다시 시도";
     let kind = "";
-    if (mode === "mic") {
+    if (mode === "fusion") {
+      if (micError && camError) {
+        show = true;
+        txt = "⚠ " + micError + " — 카메라 권한도 없어요. 마이크를 다시 허용하거나 '단순움직임' 모드로 바꿔 주세요.";
+        btnTxt = "마이크 다시 시도";
+        kind = "mic";
+      } else if (micError) {
+        show = true;
+        txt = "⚠ " + micError + " — 소리와 동작을 함께 세려면 마이크를 허용해 주세요.";
+        btnTxt = "마이크 다시 시도";
+        kind = "mic";
+      } else if (camError) {
+        show = true;
+        txt = "⚠ 카메라 권한이 없어 동작을 감지할 수 없어요. 카메라를 허용하거나 '마이크(소리)' 모드로 바꿔 주세요.";
+        btnTxt = "카메라 다시 시도";
+        kind = "cam";
+      }
+    } else if (mode === "mic") {
       if (micError) {
         show = true;
         txt = "⚠ " + micError + " — 마이크 권한을 허용하거나 다시 시도해 주세요.";
@@ -1108,7 +1224,7 @@
     } else {
       modeNote.classList.add("hide");
     }
-    const simpleActive = (mode === "simple") || (mode === "ai" && source === "fallback");
+    const simpleActive = (mode === "simple") || (mode === "ai" && source === "fallback") || (mode === "fusion" && !!stream && !camError);
     roi.style.display = simpleActive ? "block" : "none";
     updateModeUi();
   }
@@ -1272,7 +1388,7 @@
           micConstraintMode = "fallback";
           s = await navigator.mediaDevices.getUserMedia({ audio: true });
         }
-        if (mode !== "mic") {
+        if (!modeUsesMic(mode)) {
           // switched away while the permission prompt was open
           try { s.getTracks().forEach(t => t.stop()); } catch (_) {}
           return false;
@@ -1341,16 +1457,22 @@
   }
 
   function setMode(m) {
-    if (m !== "ai" && m !== "mic" && m !== "simple") return;
+    if (m !== "ai" && m !== "mic" && m !== "simple" && m !== "fusion") return;
     if (m === mode) { updateModeNote(); updateStatus(); return; }
     if (countdownActive) cancelCountdown();
     const prev = mode;
     mode = m;
     beepPref[prev] = countBeepOn;
     countBeepOn = !!beepPref[m];
-    if (prev === "mic" && m !== "mic") stopMic();
-    if (m === "mic") {
+    if (modeUsesMic(prev) && !modeUsesMic(m)) stopMic();
+    resetFusionCountState();
+    if (m === "mic" || m === "fusion") {
       resetTracking();
+      resetFallbackMotion();
+      clearOverlay();
+    }
+    if (m === "simple") {
+      resetFallbackMotion();
       clearOverlay();
     }
     if (m === "ai") {
@@ -1371,6 +1493,7 @@
     updateSensUi();
     updateGauge();
     updateMicGauge(performance.now());
+    updateFusionBadges(performance.now());
     updateStatus();
   }
 
@@ -1380,7 +1503,8 @@
         ensureAudio();
         const m = btn.dataset.mode;
         setMode(m);
-        if (m === "mic" && !micReady) startMic();     // click gesture → safe to request the mic
+        if (modeUsesMic(m) && !micReady) startMic();        // click gesture → safe to request the mic
+        if (modeUsesCamera(m) && !stream) startCamera();    // retry the camera on a fresh gesture
       });
     });
   }
@@ -1407,6 +1531,10 @@
     if (retryNoteBtn.dataset.kind === "mic") {
       micError = "";
       startMic();
+      return;
+    }
+    if (retryNoteBtn.dataset.kind === "cam") {
+      startCamera();
       return;
     }
     if (source === "loading") return;
@@ -1466,6 +1594,85 @@
     updateStatus(now);
   }
 
+  // --- v8 Fusion (소리+동작): count only when sound and motion land together ---
+  function tryFusionCount(now) {
+    if (!(running && !countdownActive && !finished)) return false;
+    if ((now - fusionLastCountAt) < FUSION_COOLDOWN_MS) return false;
+    fusionLastCountAt = now;
+    // clear both pending times so one jump is never counted twice (once for sound, once for motion)
+    lastSoundHitAt = 0;
+    lastMotionHitAt = 0;
+    count += 1;
+    st.jumpFlashAt = now;
+    st.lastCountAt = now;
+    if (countBeepOn) {
+      // our own count beep: ignore the mic for 120ms so the beep is never re-counted
+      beep(880, 0.045);
+      micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_ECHO_MUTE_MS);
+    }
+    flashHit();
+    render();
+    return true;
+  }
+
+  function fusionMotionHit(diff, now) {
+    const motionTh = fallbackThreshMap[getSens()] || 18;
+    lastFallbackDiff = diff;
+    if (diff < motionTh) return false;
+    if (!(running && !countdownActive && !finished)) return true;
+    lastMotionHitAt = now;
+    if (fusionRecent(lastSoundHitAt, now)) {
+      tryFusionCount(now);
+    }
+    return true;
+  }
+
+  function runFusionFrame(now) {
+    tickFps(now);
+    if (!micSynthetic) sampleMic(now);
+    if (video.readyState >= 2 && video.videoWidth) {
+      sctx.drawImage(video, 0, 0, 64, 48);
+      // Same wide lower-body ROI as simple motion: x 15%~85%, y 25%~92% of the frame (64x48 grid)
+      const img = sctx.getImageData(10, 12, 44, 32).data;
+      if (prevFrame) {
+        let sum = 0;
+        for (let p = 0; p < img.length; p += 4) {
+          const g1 = img[p] * 0.299 + img[p + 1] * 0.587 + img[p + 2] * 0.114;
+          const g0 = prevFrame[p] * 0.299 + prevFrame[p + 1] * 0.587 + prevFrame[p + 2] * 0.114;
+          sum += Math.abs(g1 - g0);
+        }
+        const diff = sum / (img.length / 4);
+        const motionTh = fallbackThreshMap[Number(sensInput.value)] || 18;
+        const wasMotionHit = diff >= motionTh;
+        fusionMotionHit(diff, now);
+        if (wasMotionHit && running && !countdownActive && !finished) {
+          if (!roi.classList.contains("hit")) {
+            roi.classList.add("hit");
+            setTimeout(() => roi.classList.remove("hit"), 120);
+          }
+        }
+      }
+      prevFrame = img;
+    }
+    drawSkeleton(null, false, now);
+    updateGauge();
+    updateMicGauge(now);
+    updateFusionBadges(now);
+    updateStatus(now);
+  }
+
+  function updateFusionBadges(now) {
+    if (!fusionBadges) return;
+    if (mode !== "fusion") {
+      fusionBadges.classList.add("hide");
+      return;
+    }
+    fusionBadges.classList.remove("hide");
+    if (now === undefined) now = performance.now();
+    fusionSoundBadge.classList.toggle("on", fusionRecent(lastSoundHitAt, now));
+    fusionMotionBadge.classList.toggle("on", fusionRecent(lastMotionHitAt, now));
+  }
+
   // --- Microphone sound detection: RMS energy + onset (sudden jump) peaks ---
   function resetMicCountState() {
     micArmed = true;
@@ -1516,7 +1723,17 @@
         const onsetNeed = Math.max(th * MIC_ONSET_FRAC, 0.002);
         if (delta >= onsetNeed && (now - micLastCountAt) >= MIC_COOLDOWN_MS) {
           micArmed = false;
-          if (running && !countdownActive && !finished) {
+          if (mode === "fusion") {
+            // v8: the sound onset is one half of a fusion pair; the other half (motion hit)
+            // must land within FUSION_WINDOW_MS, either before or after this moment.
+            micLastCountAt = now;
+            if (running && !countdownActive && !finished) {
+              lastSoundHitAt = now;
+              if (fusionRecent(lastMotionHitAt, now)) {
+                tryFusionCount(now);
+              }
+            }
+          } else if (running && !countdownActive && !finished) {
             micLastCountAt = now;
             count += 1;
             st.jumpFlashAt = now;
@@ -1563,38 +1780,41 @@
     return { rms: rms, peak: peak, level: Math.max(rms, peak * MIC_PEAK_WEIGHT) };
   }
 
+  // Samples the live microphone for one frame (shared by mic and fusion modes).
+  function sampleMic(now) {
+    // iOS Safari: ctx can be "suspended" or "interrupted" — keep retrying resume.
+    if (audioCtx && audioCtx.state !== "running" && now - lastCtxResumeTry > 500) {
+      lastCtxResumeTry = now;
+      try { audioCtx.resume(); } catch (_) {}
+    }
+    if (micReady && micAnalyser) {
+      let lvl = { rms: 0, peak: 0, level: 0 };
+      try {
+        if (micAnalyser.getFloatTimeDomainData && micBuf) {
+          micAnalyser.getFloatTimeDomainData(micBuf);
+          lvl = micLevelFromFloat(micBuf, micBuf.length);
+        } else if (micAnalyser.getByteTimeDomainData && micByteBuf) {
+          micAnalyser.getByteTimeDomainData(micByteBuf);
+          lvl = micLevelFromBytes(micByteBuf, micByteBuf.length);
+        }
+      } catch (_) { lvl = { rms: 0, peak: 0, level: 0 }; }
+      micLastRms = lvl.rms;
+      micLastPeak = lvl.peak;
+      // Peak hold for the diag bar, ignoring windows where our own countdown/count beep is ringing
+      if (now >= micMuteUntil && now >= micBeepUntil && lvl.peak > micPeakHold) micPeakHold = lvl.peak;
+      processMicEnergy(lvl.level, now, false);
+    } else {
+      micEnergy = 0;
+      micLastRms = 0;
+      micLastPeak = 0;
+      micOver = false;
+      micThreshold = computeMicThreshold(getSens());
+    }
+  }
+
   function runMicFrame(now) {
     tickFps(now);
-    if (!micSynthetic) {
-      // iOS Safari: ctx can be "suspended" or "interrupted" — keep retrying resume.
-      if (audioCtx && audioCtx.state !== "running" && now - lastCtxResumeTry > 500) {
-        lastCtxResumeTry = now;
-        try { audioCtx.resume(); } catch (_) {}
-      }
-      if (micReady && micAnalyser) {
-        let lvl = { rms: 0, peak: 0, level: 0 };
-        try {
-          if (micAnalyser.getFloatTimeDomainData && micBuf) {
-            micAnalyser.getFloatTimeDomainData(micBuf);
-            lvl = micLevelFromFloat(micBuf, micBuf.length);
-          } else if (micAnalyser.getByteTimeDomainData && micByteBuf) {
-            micAnalyser.getByteTimeDomainData(micByteBuf);
-            lvl = micLevelFromBytes(micByteBuf, micByteBuf.length);
-          }
-        } catch (_) { lvl = { rms: 0, peak: 0, level: 0 }; }
-        micLastRms = lvl.rms;
-        micLastPeak = lvl.peak;
-        // Peak hold for the diag bar, ignoring windows where our own countdown/count beep is ringing
-        if (now >= micMuteUntil && now >= micBeepUntil && lvl.peak > micPeakHold) micPeakHold = lvl.peak;
-        processMicEnergy(lvl.level, now, false);
-      } else {
-        micEnergy = 0;
-        micLastRms = 0;
-        micLastPeak = 0;
-        micOver = false;
-        micThreshold = computeMicThreshold(getSens());
-      }
-    }
+    if (!micSynthetic) sampleMic(now);
     drawSkeleton(null, false, now);
     updateMicGauge(now);
     updateStatus(now);
@@ -1602,7 +1822,7 @@
 
   function updateMicGauge(now) {
     if (!micGauge) return;
-    if (mode !== "mic") {
+    if (mode !== "mic" && mode !== "fusion") {
       micGauge.classList.add("hide");
       return;
     }
@@ -1998,7 +2218,7 @@
     const flashAge = st.jumpFlashAt ? (nowMs - st.jumpFlashAt) : Infinity;
     const flashing = flashAge >= 0 && flashAge < 280;
     const bounce = flashing ? 1 + 0.14 * Math.sin(Math.PI * (flashAge / 280)) : 1;
-    const micLive = mode === "mic" && running && !countdownActive;
+    const micLive = modeUsesMic(mode) && running && !countdownActive;
     const hot = flashing || airborne || micLive;
     drawFootprint(fp.cxL, fp.cy, fp, -0.10, false, litL, hot, bounce);
     drawFootprint(fp.cxR, fp.cy, fp, 0.10, true, litR, hot, bounce);
@@ -2006,7 +2226,10 @@
     const fs = Math.max(12, Math.round(Math.min(cw, ch) * 0.032));
     let labelText;
     let labelColor;
-    if (mode === "mic") {
+    if (mode === "fusion") {
+      labelText = running ? "🎤 소리+동작 세는 중!" : "여기에 서서 뛰기";
+      labelColor = flashing ? "#facc15" : (running ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
+    } else if (mode === "mic") {
       labelText = running ? "🎤 소리로 세는 중!" : "여기에 서서 뛰기";
       labelColor = flashing ? "#facc15" : (running ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
     } else {
@@ -2018,7 +2241,19 @@
       labelColor,
       "rgba(11, 13, 16, 0.66)"
     );
-    if (mode === "mic" && camError) {
+    if (mode === "fusion" && camError) {
+      const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
+      drawPill(
+        "카메라 꺼짐 · 소리만으로 세려면 '마이크(소리)' 모드", cw / 2, ch * 0.3, fs2,
+        "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
+      );
+    } else if (mode === "fusion" && micError && !camError) {
+      const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
+      drawPill(
+        "마이크 꺼짐 · 소리와 동작을 함께 세려면 마이크 필요", cw / 2, ch * 0.3, fs2,
+        "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
+      );
+    } else if (mode === "mic" && camError) {
       const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
       drawPill(
         "카메라 없음 · 마이크로만 측정", cw / 2, ch * 0.3, fs2,
@@ -2094,8 +2329,26 @@
     dot(32, jointColor, 4);
   }
 
-  // --- v7 mini diagnostic bar text ---
+  // --- v8 mini diagnostic bar text ---
   function buildDiagText(now) {
+    if (mode === "fusion") {
+      const ctxState = !audioCtx ? "off" : (audioCtx.state === "running" ? "run" : (audioCtx.state === "suspended" ? "sus" : (audioCtx.state === "interrupted" ? "int" : String(audioCtx.state || "?").slice(0, 3))));
+      let trackLive = false;
+      try { trackLive = !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) {}
+      const trkState = !micStream ? (micSimReady ? "sim" : "off") : (trackLive ? "live" : "end");
+      const parts = [APP_VERSION, "합체(" + ctxState + "/" + trkState + ")"];
+      if (!micReady && !micSimReady) {
+        parts.push(micStarting ? "여는중" : (micError ? "권한필요" : "꺼짐"));
+      } else {
+        parts.push("소리:" + micEnergy.toFixed(3) + (fusionRecent(lastSoundHitAt, now) ? "(●)" : "") + "/" + micThreshold.toFixed(3));
+      }
+      const fbTh = fallbackThreshMap[getSens()] || 18;
+      parts.push("동작:" + Math.round(lastFallbackDiff) + (fusionRecent(lastMotionHitAt, now) ? "(●)" : "") + "/" + fbTh);
+      if (micReady || micSimReady) parts.push("최고:" + micPeakHold.toFixed(3));
+      if (camError) parts.push("캠꺼짐");
+      if (now < micMuteUntil) parts.push("뮤트");
+      return parts.join(" · ");
+    }
     if (mode === "mic") {
       const ctxState = !audioCtx ? "off" : (audioCtx.state === "running" ? "run" : (audioCtx.state === "suspended" ? "sus" : (audioCtx.state === "interrupted" ? "int" : String(audioCtx.state || "?").slice(0, 3))));
       let trackLive = false;
@@ -2142,7 +2395,18 @@
   function updateStatus(now) {
     if (now === undefined) now = performance.now();
     let text;
-    if (mode === "mic") {
+    if (mode === "fusion") {
+      if (countdownActive) text = "출발 준비 " + cdLabel;
+      else if (finished) text = "종료!";
+      else if (micStarting) text = "마이크 권한 요청 중…";
+      else if (running) text = "측정 중 · 소리+동작";
+      else if (micReady && stream) text = "준비 완료 · 소리+동작";
+      else if (micReady && camError) text = "준비 완료 · 소리만";
+      else if (micError && stream) text = "마이크 꺼짐 · 동작만";
+      else if (micError && camError) text = "권한 필요";
+      else if (stream) text = "마이크 켜기 필요";
+      else text = "대기";
+    } else if (mode === "mic") {
       if (countdownActive) text = "출발 준비 " + cdLabel;
       else if (finished) text = "종료!";
       else if (micStarting) text = "마이크 권한 요청 중…";
@@ -2180,6 +2444,12 @@
       // Microphone mode works without the camera at all.
       if (mode === "mic") {
         runMicFrame(now);
+        return;
+      }
+      // Fusion (소리+동작): mic sampling at RAF speed + lightweight ROI frame diff.
+      // It keeps running even while the camera is missing so the mic side stays live.
+      if (mode === "fusion") {
+        runFusionFrame(now);
         return;
       }
       if (!video.videoWidth || video.readyState < 2) return;
@@ -2252,6 +2522,7 @@
       count = 0;
       finished = false;
       resetMicCountState();
+      resetFusionCountState();
       micMuteUntil = 0;
       render();
       updateStatus();
@@ -2271,13 +2542,14 @@
       return;
     }
     if (running) { stopTimer(); return; }
-    if (mode === "mic") {
+    if (modeUsesMic(mode)) {
       if (!micReady) {
         // first tap on 시작 asks for the microphone permission, then starts 3-2-1
         const ok = await startMic();
-        if (!ok) return;
+        if (!ok && mode === "mic") return;   // fusion can continue with only one sensor
       }
-    } else if (!stream) {
+    }
+    if (modeUsesCamera(mode) && !stream) {
       startCamera();
     }
     requestStart();
@@ -2296,6 +2568,7 @@
     finished = false;
     st.lastCountAt = 0;
     resetMicCountState();
+    resetFusionCountState();
     micMuteUntil = 0;
     render();
     updateStatus();
@@ -2396,9 +2669,34 @@
         micGaugeFill: mgFill ? mgFill.style.transform : "",
         micGaugeOver: mgFill ? mgFill.classList.contains("over") : false,
         micGaugeMarkBottom: mgMark ? mgMark.style.bottom : "",
-        micGaugeHit: micGauge ? micGauge.classList.contains("hit") : false
+        micGaugeHit: micGauge ? micGauge.classList.contains("hit") : false,
+        // --- v8 fusion (소리+동작) ---
+        fusionWindowMs: FUSION_WINDOW_MS,
+        fusionCooldownMs: FUSION_COOLDOWN_MS,
+        lastSoundHitAt: lastSoundHitAt,
+        lastMotionHitAt: lastMotionHitAt,
+        fusionLastCountAt: fusionLastCountAt,
+        soundLit: fusionRecent(lastSoundHitAt, now),
+        motionLit: fusionRecent(lastMotionHitAt, now),
+        lastFallbackDiff: lastFallbackDiff,
+        motionThresh: fallbackThreshMap[sens] || 18,
+        cameraOn: !!stream,
+        fusionBadgesVisible: fusionBadges ? !fusionBadges.classList.contains("hide") : false,
+        fusionSoundOn: fusionSoundBadge ? fusionSoundBadge.classList.contains("on") : false,
+        fusionMotionOn: fusionMotionBadge ? fusionMotionBadge.classList.contains("on") : false
       };
     },
+    // v8 test hook: feed a ROI frame-difference sample as a motion hit at nowMs
+    injectFusionMotion: function(diff, nowMs) {
+      const t = nowMs === undefined ? performance.now() : nowMs;
+      const d = Number(diff);
+      const th = fallbackThreshMap[getSens()] || 18;
+      const hit = fusionMotionHit(d, t);
+      updateFusionBadges(t);
+      updateStatus(t);
+      return { diff: d, th: th, hit: hit, count: count, lastSoundHitAt: lastSoundHitAt, lastMotionHitAt: lastMotionHitAt, fusionLastCountAt: fusionLastCountAt };
+    },
+    resetFusionCountState: function() { resetFusionCountState(); },
     simulatePose: function(lm, nowMs) {
       processPose(lm, nowMs === undefined ? performance.now() : nowMs, 640, 480);
     },
@@ -2437,7 +2735,7 @@
       updateModeNote();
       updateStatus();
     },
-    toggleMode: function() { setMode(mode === "mic" ? "ai" : (mode === "ai" ? "simple" : "mic")); },
+    toggleMode: function() { setMode(mode === "fusion" ? "mic" : (mode === "mic" ? "ai" : (mode === "ai" ? "simple" : "fusion"))); },
     setSens: function(v) { setSens(v); },
     setRunning: function(v) { running = !!v; if (running) finished = false; render(); updateStatus(); },
     setSource: function(s) { source = s; updateModeNote(); updateStatus(); },
@@ -2450,6 +2748,7 @@
   updateModeNote();
   updateSensUi();
   updateMicGauge(performance.now());
+  updateFusionBadges(performance.now());
   updateStatus();
   ensureLoop();
   startCamera();
