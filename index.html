@@ -870,8 +870,8 @@
     const upThresh = jumpThreshMap[Number(sensInput.value)] || 0.07;
     const landThresh = upThresh * 0.35;
 
-    // --- Calibration: short baseline capture on first detection ---
-    if (st.baseY === null) {
+    // --- Calibration: short baseline capture on first detection (~0.8s) ---
+    if (st.baseY === null || st.calibrating) {
       if (!st.calibStart) st.calibStart = nowMs;
       st.calibSamples.push(sy);
       let mean = 0;
@@ -879,8 +879,13 @@
       mean /= st.calibSamples.length;
       st.baseY = mean;
       st.baseX = sx;
-      st.calibrating = st.calibSamples.length < 24 && (nowMs - st.calibStart) < 1000;
-      if (!st.calibrating) st.calibSamples = [];
+      const calibDone = st.calibSamples.length >= 24 || (nowMs - st.calibStart) >= 1000;
+      if (calibDone) {
+        st.calibrating = false;
+        st.calibSamples = [];
+      } else {
+        st.calibrating = true;
+      }
       drawSkeleton(lm, false);
       updateStatus(nowMs);
       return;
