@@ -569,6 +569,7 @@
   let micMuteUntil = 0;              // counting is muted until this timestamp
   let micBeepUntil = 0;              // our own beep may still ring until this timestamp
   let micSynthetic = false;          // debug hook injected energy (tests)
+  let micSimReady = false;           // debug hook: show live-number diag without a real mic (tests)
   let micOver = false;
   let lastCtxResumeTry = 0;
 
@@ -1042,7 +1043,7 @@
       if (beepBtn.textContent !== label) beepBtn.textContent = label;
       beepBtn.classList.toggle("on", !!countBeepOn);
     }
-    if (micOnBtn) micOnBtn.classList.toggle("hide", !(mode === "mic" && !micReady));
+    if (micOnBtn) micOnBtn.classList.toggle("hide", !(mode === "mic" && !micReady && !micError && !micStarting));
     if (flipBtn) flipBtn.style.display = (mode === "mic") ? "none" : "";
     if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && camError));
     if (modeHint) {
@@ -1050,7 +1051,7 @@
       if (mode === "mic") {
         if (micReady) hint = "🎤 마이크 켜짐 · " + (countBeepOn ? "카운트 비프 켜짐" : "카운트 비프 꺼짐(자기 소리 차단)");
         else if (micStarting) hint = "마이크 권한을 기다리는 중…";
-        else if (micError) hint = "⚠ " + micError;
+        else if (micError) hint = "⚠ 마이크 권한을 허용해 주세요 (아래 '마이크 다시 시도')";
         else hint = "'시작' 또는 '마이크 켜기'를 누르면 마이크 권한을 요청해요 · 바닥을 한 번 탁 쳐 보며 민감도를 맞춰보세요";
       } else if (mode === "simple") {
         hint = "화면 움직임으로 세요 · 기기를 고정하고 뛰어보세요";
@@ -2027,7 +2028,7 @@
   function buildDiagText(now) {
     if (mode === "mic") {
       const parts = [APP_VERSION, "마이크"];
-      if (!micReady) {
+      if (!micReady && !micSimReady) {
         parts.push(micStarting ? "여는중" : (micError ? "권한필요" : "꺼짐"));
       } else {
         parts.push("소음:" + micNoiseFloor.toFixed(2));
@@ -2292,6 +2293,7 @@
         micMuted: now < micMuteUntil,
         micMuteRemaining: Math.max(0, micMuteUntil - now),
         micSynthetic: micSynthetic,
+        micSimReady: micSimReady,
         countBeep: countBeepOn,
         beepBtnText: beepBtn ? beepBtn.textContent : "",
         modeHintText: modeHint ? modeHint.textContent : "",
@@ -2313,6 +2315,7 @@
       processMicEnergy(rms, nowMs === undefined ? performance.now() : nowMs, true);
     },
     setMicSynthetic: function(v) { micSynthetic = !!v; },
+    setMicSimReady: function(v) { micSimReady = !!v; updateStatus(); },
     setMicNoise: function(v) {
       micNoiseFloor = Number(v);
       micThreshold = computeMicThreshold(getSens());
