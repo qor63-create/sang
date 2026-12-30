@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>드림합기도 줄넘기 실시간 카메라</title>
+<style>
+  :root {
+    --bg: #0b0d10;
+    --accent: #facc15;
+    --good: #4ade80;
+    --danger: #f87171;
+    --text: #f8fafc;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+    overflow: hidden;
+  }
+  .app {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .cam-wrap {
+    position: relative;
+    flex: 1;
+    background: #000;
+    overflow: hidden;
+  }
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  video.mirror { transform: scaleX(-1); }
+
+  /* Detection guide box */
+  .roi {
+    position: absolute;
+    left: 20%;
+    right: 20%;
+    top: 18%;
+    bottom: 38%;
+    border: 2px dashed rgba(250, 204, 21, 0.55);
+    border-radius: 16px;
+    pointer-events: none;
+  }
+  .roi.hit {
+    border-color: var(--good);
+    box-shadow: 0 0 0 4px rgba(74, 222, 128, 0.35);
+  }
+
+  /* Top Timer + Count HUD overlaid on camera */
+  .hud-top {
+    position: absolute;
+    top: calc(12px + env(safe-area-inset-top));
+    left: 12px;
+    right: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    pointer-events: none;
+  }
+  .hud-box {
+    background: rgba(11, 13, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-radius: 16px;
+    padding: 8px 14px;
+    min-width: 120px;
+  }
+  .hud-box.right { text-align: right; }
+  .hud-lbl {
+    font-size: 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+  .hud-val {
+    font-size: 46px;
+    font-weight: 800;
+    line-height: 1.0;
+    font-variant-numeric: tabular-nums;
+  }
+  .hud-val.time { color: var(--good); }
+  .hud-val.cnt { color: var(--accent); }
+
+  .hud-sub {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    pointer-events: none;
+  }
+  .pill {
+    background: rgba(11, 13, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .cam-flip {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: rgba(11, 13, 16, 0.76);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .cam-msg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px;
+    text-align: center;
+    background: rgba(11, 13, 16, 0.86);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .cam-msg.hide { display: none; }
+
+  /* Bottom controls */
+  .controls {
+    background: #14171d;
+    border-top: 1px solid #262c38;
+    padding: 12px 12px calc(14px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+  }
+  .chip {
+    min-height: 40px;
+    border-radius: 10px;
+    border: 1px solid #2d3442;
+    background: #1c212b;
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: #3a3210;
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .btn-row {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr 1fr;
+    gap: 8px;
+  }
+  .btn {
+    min-height: 48px;
+    border-radius: 12px;
+    border: 1px solid #2d3442;
+    background: #232833;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #111317; }
+  .btn.danger { background: #3b1818; border-color: var(--danger); color: #fecaca; }
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: #cbd5e1;
+  }
+  .slider-row input { flex: 1; accent-color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="cam-wrap">
+    <video id="video" playsinline autoplay muted></video>
+    <div id="roi" class="roi"></div>
+
+    <div class="hud-top">
+      <div class="hud-box">
+        <div class="hud-lbl" id="timeLabel">남은 시간</div>
+        <div class="hud-val time" id="timeDisplay">01:00</div>
+      </div>
+      <div class="hud-box right">
+        <div class="hud-lbl">줄넘기</div>
+        <div class="hud-val cnt" id="countDisplay">0</div>
+      </div>
+    </div>
+
+    <div class="hud-sub">
+      <div class="pill" id="rpmDisplay">0 회/분</div>
+      <div class="pill" id="statusPill">대기</div>
+    </div>
+
+    <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
+
+    <div id="camMsg" class="cam-msg">
+      <div><strong>카메라 권한이 필요해요</strong><br>아래 버튼을 누르면 실시간 카메라와 타이머가 함께 켜져요.<br>(HTTPS 환경이나 Safari에서 열어 주세요)</div>
+      <button id="openCamBtn" class="btn primary" type="button" style="padding:0 24px;">카메라 켜기</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="presets" id="presets">
+      <button class="chip" data-sec="0" type="button">자유</button>
+      <button class="chip" data-sec="30" type="button">30초</button>
+      <button class="chip active" data-sec="60" type="button">1분</button>
+      <button class="chip" data-sec="120" type="button">2분</button>
+      <button class="chip" data-sec="180" type="button">3분</button>
+    </div>
+
+    <div class="btn-row">
+      <button id="toggleBtn" class="btn primary" type="button">시작</button>
+      <button id="minusBtn" class="btn" type="button">-1 취소</button>
+      <button id="resetBtn" class="btn danger" type="button">초기화</button>
+    </div>
+
+    <div class="slider-row">
+      <span>민감도</span>
+      <input id="sens" type="range" min="1" max="5" step="1" value="3">
+      <span id="sensVal">보통(3)</span>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const video = document.getElementById("video");
+  const roi = document.getElementById("roi");
+  const camMsg = document.getElementById("camMsg");
+  const timeLabel = document.getElementById("timeLabel");
+  const timeDisplay = document.getElementById("timeDisplay");
+  const countDisplay = document.getElementById("countDisplay");
+  const rpmDisplay = document.getElementById("rpmDisplay");
+  const statusPill = document.getElementById("statusPill");
+  const toggleBtn = document.getElementById("toggleBtn");
+  const sensInput = document.getElementById("sens");
+  const sensVal = document.getElementById("sensVal");
+
+  let stream = null;
+  let facingMode = "user";
+  let presetSec = 60;
+  let elapsedSec = 0;
+  let count = 0;
+  let running = false;
+  let tickId = null;
+  let rafId = null;
+
+  let audioCtx = null;
+  function beep(freq = 880, dur = 0.05) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.frequency.value = freq;
+      g.gain.value = 0.08;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + dur);
+    } catch (_) {}
+  }
+
+  const sensNames = { 1: "둔감(1)", 2: "낮음(2)", 3: "보통(3)", 4: "민감(4)", 5: "매우(5)" };
+  const threshMap = { 1: 30, 2: 24, 3: 18, 4: 13, 5: 9 };
+  sensInput.addEventListener("input", () => { sensVal.textContent = sensNames[sensInput.value]; });
+
+  async function startCamera() {
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      video.classList.toggle("mirror", facingMode === "user");
+      camMsg.classList.add("hide");
+      statusPill.textContent = "카메라 준비";
+      startMotionLoop();
+    } catch (e) {
+      camMsg.classList.remove("hide");
+      statusPill.textContent = "권한 필요";
+    }
+  }
+
+  document.getElementById("openCamBtn").addEventListener("click", startCamera);
+  document.getElementById("flipBtn").addEventListener("click", () => {
+    facingMode = facingMode === "user" ? "environment" : "user";
+    startCamera();
+  });
+
+  // Real-time frame difference detector on upper-center ROI
+  const canvas = document.createElement("canvas");
+  canvas.width = 64; canvas.height = 48;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  let prev = null;
+  let lastJumpTs = 0;
+  let armed = true;
+
+  function startMotionLoop() {
+    if (rafId) cancelAnimationFrame(rafId);
+    const loop = (now) => {
+      if (video.readyState >= 2) {
+        ctx.drawImage(video, 0, 0, 64, 48);
+        const img = ctx.getImageData(12, 8, 40, 22).data;
+        if (prev) {
+          let sum = 0;
+          for (let p = 0; p < img.length; p += 4) {
+            const g1 = img[p] * 0.299 + img[p + 1] * 0.587 + img[p + 2] * 0.114;
+            const g0 = prev[p] * 0.299 + prev[p + 1] * 0.587 + prev[p + 2] * 0.114;
+            sum += Math.abs(g1 - g0);
+          }
+          const diff = sum / (img.length / 4);
+          const th = threshMap[Number(sensInput.value)] || 18;
+          if (running) {
+            if (diff > th && armed && (now - lastJumpTs > 260)) {
+              armed = false;
+              lastJumpTs = now;
+              count += 1;
+              beep(880, 0.04);
+              roi.classList.add("hit");
+              setTimeout(() => roi.classList.remove("hit"), 120);
+              render();
+            } else if (diff < th * 0.65) {
+              armed = true;
+            }
+          }
+        }
+        prev = img;
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function fmt(sec) {
+    const s = Math.max(0, Math.round(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function render() {
+    countDisplay.textContent = String(count);
+    if (presetSec === 0) {
+      timeLabel.textContent = "경과 시간";
+      timeDisplay.textContent = fmt(elapsedSec);
+    } else {
+      timeLabel.textContent = "남은 시간";
+      timeDisplay.textContent = fmt(Math.max(0, presetSec - elapsedSec));
+    }
+    const rpm = elapsedSec > 0 ? Math.round((count / elapsedSec) * 60) : 0;
+    rpmDisplay.textContent = `${rpm} 회/분`;
+    toggleBtn.textContent = running ? "일시정지" : "시작";
+  }
+
+  function stopTimer() {
+    running = false;
+    if (tickId) { clearInterval(tickId); tickId = null; }
+    statusPill.textContent = "정지";
+    render();
+  }
+
+  function startTimer() {
+    if (presetSec > 0 && elapsedSec >= presetSec) elapsedSec = 0;
+    running = true;
+    statusPill.textContent = "측정 중";
+    tickId = setInterval(() => {
+      elapsedSec += 0.2;
+      if (presetSec > 0 && elapsedSec >= presetSec) {
+        elapsedSec = presetSec;
+        stopTimer();
+        beep(1040, 0.25);
+        statusPill.textContent = "종료!";
+        return;
+      }
+      render();
+    }, 200);
+    render();
+  }
+
+  document.querySelectorAll("#presets .chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      stopTimer();
+      document.querySelectorAll("#presets .chip").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      presetSec = Number(btn.dataset.sec);
+      elapsedSec = 0;
+      count = 0;
+      render();
+    });
+  });
+
+  toggleBtn.addEventListener("click", () => {
+    if (!stream) startCamera();
+    if (running) stopTimer(); else startTimer();
+  });
+
+  document.getElementById("minusBtn").addEventListener("click", () => {
+    count = Math.max(0, count - 1);
+    render();
+  });
+
+  document.getElementById("resetBtn").addEventListener("click", () => {
+    stopTimer();
+    elapsedSec = 0;
+    count = 0;
+    statusPill.textContent = stream ? "카메라 준비" : "대기";
+    render();
+  });
+
+  render();
+  startCamera();
+})();
+</script>
+</body>
+</html>
