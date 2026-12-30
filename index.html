@@ -250,8 +250,13 @@
     font-size: 13px;
     color: #cbd5e1;
   }
-  .slider-row input { flex: 1; accent-color: var(--accent); }
+  .slider-row input { flex: 1; min-width: 60px; accent-color: var(--accent); }
   #sensVal { min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 430px) {
+    .slider-row { gap: 6px; font-size: 12px; }
+    .slider-row > span:first-child { white-space: nowrap; }
+    #sensVal { min-width: 0; font-size: 11.5px; letter-spacing: -0.3px; white-space: nowrap; }
+  }
 
   /* Lift (jump height) gauge: live rise vs. trigger line */
   .lift-gauge {
