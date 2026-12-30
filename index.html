@@ -274,6 +274,10 @@
     z-index: 2;
   }
   .lift-gauge.hide { display: none; }
+  .lift-gauge.hit {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.6);
+  }
   .lg-title { font-size: 10px; font-weight: 700; color: #cbd5e1; }
   .lg-track {
     position: relative;
@@ -341,27 +345,72 @@
     align-items: center;
     gap: 8px;
   }
-  .mode-toggle {
+  .mode-seg {
     flex: 1;
-    min-height: 40px;
+    display: grid;
+    grid-template-columns: 1fr 1.18fr 1fr;
+    gap: 6px;
+  }
+  .mode-seg-btn {
+    min-height: 42px;
+    padding: 0 4px;
     border-radius: 10px;
     border: 1px solid #2d3442;
     background: #1c212b;
-    color: #e2e8f0;
-    font-size: 13px;
+    color: #cbd5e1;
+    font-size: 12.5px;
     font-weight: 800;
+    white-space: nowrap;
     cursor: pointer;
   }
-  .mode-toggle.simple {
+  .mode-seg-btn.active {
     background: #3a3210;
     border-color: var(--accent);
     color: var(--accent);
   }
+  .beep-toggle {
+    flex: none;
+    min-height: 42px;
+    padding: 0 10px;
+    border-radius: 10px;
+    border: 1px solid #2d3442;
+    background: #1c212b;
+    color: #94a3b8;
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .beep-toggle.on {
+    border-color: var(--good);
+    color: var(--good);
+  }
+  .mic-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
   .mode-hint {
+    flex: 1;
     font-size: 11px;
     color: #94a3b8;
     line-height: 1.3;
   }
+  .mini-btn {
+    flex: none;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--accent);
+    background: #3a3210;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .mini-btn.hide { display: none; }
   .mode-note button {
     flex: none;
     min-height: 32px;
@@ -402,12 +451,19 @@
       <div id="lgTh" class="lg-th">기준 2.5%</div>
     </div>
 
+    <div id="micGauge" class="lift-gauge hide">
+      <div class="lg-title">소리</div>
+      <div class="lg-track"><div id="mgFill" class="lg-fill"></div><div id="mgMark" class="lg-mark"></div></div>
+      <div id="mgVal" class="lg-val">0.00</div>
+      <div id="mgTh" class="lg-th">기준 0.06</div>
+    </div>
+
     <div class="hud-sub">
       <div class="pill" id="rpmDisplay">0 회/분</div>
       <div class="pill" id="statusPill">대기</div>
     </div>
 
-    <div id="diagBar" class="diag-bar">v4 · 초기화 중…</div>
+    <div id="diagBar" class="diag-bar">v5 · 초기화 중…</div>
 
     <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
 
@@ -439,13 +495,22 @@
     </div>
 
     <div class="mode-row">
-      <button id="modeToggleBtn" class="mode-toggle" type="button">감지: AI다리 · 눌러서 전환</button>
-      <span id="modeHint" class="mode-hint">AI가 안 잡히면 한 번 눌러 단순 움직임으로</span>
+      <div class="mode-seg" id="modeSeg" role="group" aria-label="감지 방식">
+        <button class="mode-seg-btn" data-mode="ai" type="button">AI다리</button>
+        <button class="mode-seg-btn active" data-mode="mic" type="button">마이크(소리)</button>
+        <button class="mode-seg-btn" data-mode="simple" type="button">단순움직임</button>
+      </div>
+      <button id="beepBtn" class="beep-toggle" type="button">비프: 꺼짐</button>
+    </div>
+
+    <div class="mic-row">
+      <span id="modeHint" class="mode-hint">'시작'을 누르면 마이크 권한을 요청해요</span>
+      <button id="micOnBtn" class="mini-btn" type="button">🎤 마이크 켜기</button>
     </div>
 
     <div id="modeNote" class="mode-note hide">
       <span id="modeNoteText"></span>
-      <button id="retryAiBtn" type="button">AI 다시 불러오기</button>
+      <button id="retryNoteBtn" type="button">다시 시도</button>
     </div>
   </div>
 </div>
@@ -459,7 +524,7 @@
   const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
   const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
   const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-  const APP_VERSION = "v4";
+  const APP_VERSION = "v5";
 
   // iOS Safari: @mediapipe/tasks-vision 0.10.14 GPU(WebGL) delegate often returns empty /
   // broken landmarks, so default to CPU there. Non-iOS tries GPU first, then CPU.
@@ -467,6 +532,57 @@
   const IS_IOS = /iP(hone|ad|od)/.test(UA) || (/Macintosh/.test(UA) && (navigator.maxTouchPoints || 0) > 1);
   const IS_SAFARI = /Safari/.test(UA) && !/Chrome|Chromium|Android|CriOS|FxiOS|EdgiOS/.test(UA);
   const PREFER_CPU = IS_IOS || IS_SAFARI;
+
+  // --- Detection mode: "ai" (legs) | "mic" (landing / rope sound) | "simple" (frame diff) ---
+  // oh chose the microphone sound mode, so it is selected from the first open.
+  let mode = "mic";
+  let countBeepOn = false;
+  const beepPref = { mic: false, ai: true, simple: true };
+
+  // --- Microphone sound (onset) detection settings ---
+  const MIC_RATIO_MAP = { 1: 6.0, 2: 5.2, 3: 4.4, 4: 3.8, 5: 3.2, 6: 2.8, 7: 2.4, 8: 2.0, 9: 1.6, 10: 1.3 };
+  const MIC_MIN_FLOOR = 0.015;       // added to noiseFloor * ratio
+  const MIC_ABS_MIN = 0.03;          // threshold can never go below this
+  const MIC_COOLDOWN_MS = 200;       // min interval between counted sounds (up to 5/sec)
+  const MIC_ECHO_MUTE_MS = 120;      // ignore mic right after our own count beep
+  const MIC_AFTER_GO_MS = 200;       // ignore mic for 200ms after GO!
+  const MIC_COUNTDOWN_MS = 3000;     // 3-2-1 countdown length
+  const MIC_ONSET_FRAC = 0.25;       // energy must jump by >= 25% of threshold vs previous frame
+  const MIC_GAUGE_MAX = 0.4;         // full scale of the sound meter (sqrt scale)
+  let micStream = null;
+  let micSource = null;
+  let micAnalyser = null;
+  let micBuf = null;
+  let micByteBuf = null;
+  let micStartPromise = null;
+  let micStarting = false;
+  let micReady = false;
+  let micError = "";
+  let micConstraintMode = "";        // "raw" | "fallback"
+  let micNoiseFloor = 0.01;
+  let micThreshold = MIC_ABS_MIN;
+  let micEnergy = 0;
+  let micPrevEnergy = 0;
+  let micArmed = true;
+  let micLastCountAt = 0;
+  let micHighSince = 0;
+  let micMuteUntil = 0;              // counting is muted until this timestamp
+  let micBeepUntil = 0;              // our own beep may still ring until this timestamp
+  let micSynthetic = false;          // debug hook injected energy (tests)
+  let micOver = false;
+  let lastCtxResumeTry = 0;
+
+  function computeMicThreshold(sens) {
+    const ratio = MIC_RATIO_MAP[sens] || MIC_RATIO_MAP[7];
+    return Math.max(micNoiseFloor * ratio + MIC_MIN_FLOOR, MIC_ABS_MIN);
+  }
+  function micMeterFrac(v) {
+    return Math.sqrt(Math.max(0, Math.min(1, v / MIC_GAUGE_MAX)));
+  }
+  function markBeep(ms) {
+    const t = performance.now() + ms;
+    if (t > micBeepUntil) micBeepUntil = t;
+  }
 
   const video = document.getElementById("video");
   const overlay = document.getElementById("overlay");
@@ -485,7 +601,6 @@
   const sensVal = document.getElementById("sensVal");
   const modeNote = document.getElementById("modeNote");
   const modeNoteText = document.getElementById("modeNoteText");
-  const retryAiBtn = document.getElementById("retryAiBtn");
   const flipBtn = document.getElementById("flipBtn");
   const openCamBtn = document.getElementById("openCamBtn");
   const liftGauge = document.getElementById("liftGauge");
@@ -494,8 +609,16 @@
   const lgVal = document.getElementById("lgVal");
   const lgTh = document.getElementById("lgTh");
   const diagBar = document.getElementById("diagBar");
-  const modeToggleBtn = document.getElementById("modeToggleBtn");
+  const micGauge = document.getElementById("micGauge");
+  const mgFill = document.getElementById("mgFill");
+  const mgMark = document.getElementById("mgMark");
+  const mgVal = document.getElementById("mgVal");
+  const mgTh = document.getElementById("mgTh");
+  const modeSeg = document.getElementById("modeSeg");
+  const beepBtn = document.getElementById("beepBtn");
   const modeHint = document.getElementById("modeHint");
+  const micOnBtn = document.getElementById("micOnBtn");
+  const retryNoteBtn = document.getElementById("retryNoteBtn");
 
   let stream = null;
   let facingMode = "user";
@@ -538,7 +661,7 @@
   function beep(freq, dur) {
     const ctx = ensureAudio();
     if (!ctx) return;
-    try { tone(freq || 880, ctx.currentTime + 0.005, dur || 0.05, 0.1, "sine"); } catch (_) {}
+    try { tone(freq || 880, ctx.currentTime + 0.005, dur || 0.05, 0.1, "sine"); markBeep(130); } catch (_) {}
   }
   // 3, 2, 1: short low tick
   function playTick() {
@@ -548,6 +671,7 @@
       const t0 = ctx.currentTime + 0.005;
       tone(660, t0, 0.14, 0.16, "sine");
       tone(1320, t0, 0.06, 0.035, "sine");
+      markBeep(230);
     } catch (_) {}
   }
   // 0s / finish: bright long bell chord, fading out
@@ -561,6 +685,7 @@
       tone(1318.5, t0, dur, 0.13, "sine");
       tone(2093.0, t0, dur * 0.75, 0.05, "sine");
       tone(523.25, t0, dur, 0.06, "triangle");
+      markBeep(dur * 1000 + 60);
     } catch (_) {}
   }
 
@@ -596,13 +721,31 @@
     } catch (_) {}
     return SENS_DEFAULT;
   }
-  function updateSensUi() {
+  function refreshSensLabel() {
     const v = getSens();
+    if (mode === "mic") {
+      const mt = computeMicThreshold(v);
+      const txt = v + "단계 · " + mt.toFixed(2);
+      if (sensVal.textContent !== txt) sensVal.textContent = txt;
+      if (mgTh) mgTh.textContent = "기준 " + mt.toFixed(2);
+      if (mgMark) mgMark.style.bottom = (micMeterFrac(mt) * 100).toFixed(1) + "%";
+      return;
+    }
+    if (mode === "simple") {
+      const ft = fallbackThreshMap[v] || 18;
+      const txt = v + "단계 · 차이 " + ft;
+      if (sensVal.textContent !== txt) sensVal.textContent = txt;
+      return;
+    }
     const th = jumpThreshMap[v];
     sensVal.textContent = v + "단계 · " + (th * 100).toFixed(1) + "%";
-    sensInput.title = sensNames[v];
     if (lgTh) lgTh.textContent = "기준 " + (th * 100).toFixed(1) + "%";
     if (lgMark) lgMark.style.bottom = (Math.min(1, th / GAUGE_MAX) * 100).toFixed(1) + "%";
+  }
+  function updateSensUi() {
+    const v = getSens();
+    sensInput.title = sensNames[v];
+    refreshSensLabel();
   }
   function setSens(v) {
     sensInput.value = String(clampSens(v));
@@ -618,8 +761,8 @@
     updateGauge();
   });
 
-  // --- Detection mode state ---
-  let source = "loading";      // "loading" | "ai" | "fallback"
+  // --- AI / simple detector engine state (used when mode is "ai" or "simple") ---
+  let source = "loading";      // AI engine: "loading" | "ai" | "fallback"
   let landmarker = null;
   let filesetRef = null;
   let loadingModel = false;
@@ -630,7 +773,6 @@
   let lastVideoTs = 0;
   let poseErrorCount = 0;
   let activeDelegate = "";     // "GPU" | "CPU"
-  let simpleForced = false;     // user manually switched to simple-motion mode
   let lastPoseError = "";
   let lastFallbackDiff = 0;
   // fps meter (diagnostic bar)
@@ -731,6 +873,10 @@
     if (cdHideId) { clearTimeout(cdHideId); cdHideId = null; }
     const wasActive = countdownActive;
     countdownActive = false;
+    if (wasActive) {
+      micMuteUntil = 0;
+      micArmed = true;
+    }
     if (wasActive || cdLabel !== "") {
       hideCountdown();
       render();
@@ -745,6 +891,13 @@
     running = false;
     finished = false;
     resetTracking();             // fresh baseline calibration during 3-2-1
+    // Mute sound counting for the whole countdown + 200ms after GO! so the 3-2-1-beep
+    // speaker tones are never counted as jumps. Quiet gaps between ticks are still
+    // sampled into the noise floor inside processMicEnergy().
+    resetMicCountState();
+    if (mode === "mic") {
+      micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_COUNTDOWN_MS + MIC_AFTER_GO_MS);
+    }
     showCountdown("3", false);
     playTick();
     const seq = ["2", "1", "GO"];
@@ -756,6 +909,11 @@
       if (next === "GO") {
         countdownActive = false;
         showCountdown("시작!", true);
+        if (mode === "mic") {
+          micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_AFTER_GO_MS);
+          micArmed = true;
+          micLastCountAt = 0;
+        }
         playBell(0.45);
         beginTimer();
         cdHideId = setTimeout(() => {
@@ -781,6 +939,7 @@
     running = true;
     finished = false;
     st.lastCountAt = 0;
+    micArmed = true;
     if (tickId) clearInterval(tickId);
     tickId = setInterval(() => {
       elapsedSec += 0.2;
@@ -851,11 +1010,12 @@
       resetTracking();
       resetFallbackMotion();
       ensureLoop();
+      updateModeUi();
       render();
       updateStatus();
     } catch (e) {
       camError = true;
-      camMsg.classList.remove("hide");
+      updateModeUi();
       updateStatus();
     }
   }
@@ -867,27 +1027,69 @@
     startCamera();
   });
 
-  // --- Mode UI ---
-  function updateModeToggleUi() {
-    if (!modeToggleBtn) return;
-    const simple = source === "fallback";
-    const label = simple ? "감지: 단순움직임 · 눌러서 AI다리" : (source === "loading" ? "감지: AI다리 준비 중…" : "감지: AI다리 · 눌러서 단순");
-    if (modeToggleBtn.textContent !== label) modeToggleBtn.textContent = label;
-    modeToggleBtn.classList.toggle("simple", simple);
-    modeToggleBtn.title = simple ? "눌러서 AI 다리 감지로 전환" : "눌러서 단순 움직임 감지로 전환";
-    if (modeHint) modeHint.textContent = simple ? "단순 움직임 모드 동작 중" : (source === "loading" ? "AI 모델 불러오는 중…" : "AI가 안 잡히면 한 번 눌러 단순으로");
+  // --- Mode UI (3-way: AI다리 / 마이크(소리) / 단순움직임) ---
+  function updateModeUi() {
+    if (modeSeg) {
+      const btns = modeSeg.querySelectorAll(".mode-seg-btn");
+      for (let i = 0; i < btns.length; i++) {
+        const on = btns[i].dataset.mode === mode;
+        if (btns[i].classList.contains("active") !== on) btns[i].classList.toggle("active", on);
+        btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+      }
+    }
+    if (beepBtn) {
+      const label = "비프: " + (countBeepOn ? "켜짐" : "꺼짐");
+      if (beepBtn.textContent !== label) beepBtn.textContent = label;
+      beepBtn.classList.toggle("on", !!countBeepOn);
+    }
+    if (micOnBtn) micOnBtn.classList.toggle("hide", !(mode === "mic" && !micReady));
+    if (flipBtn) flipBtn.style.display = (mode === "mic") ? "none" : "";
+    if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && camError));
+    if (modeHint) {
+      let hint;
+      if (mode === "mic") {
+        if (micReady) hint = "🎤 마이크 켜짐 · " + (countBeepOn ? "카운트 비프 켜짐" : "카운트 비프 꺼짐(자기 소리 차단)");
+        else if (micStarting) hint = "마이크 권한을 기다리는 중…";
+        else if (micError) hint = "⚠ " + micError;
+        else hint = "'시작' 또는 '마이크 켜기'를 누르면 마이크 권한을 요청해요 · 바닥을 한 번 탁 쳐 보며 민감도를 맞춰보세요";
+      } else if (mode === "simple") {
+        hint = "화면 움직임으로 세요 · 기기를 고정하고 뛰어보세요";
+      } else {
+        hint = source === "fallback" ? "AI 대신 단순 움직임으로 동작 중" : (source === "loading" ? "AI 모델 불러오는 중…" : "AI가 안 잡히면 '단순움직임'으로 바꿔보세요");
+      }
+      if (modeHint.textContent !== hint) modeHint.textContent = hint;
+    }
   }
 
   function updateModeNote() {
-    if (source === "fallback") {
+    let show = false;
+    let txt = "";
+    let btnTxt = "다시 시도";
+    let kind = "";
+    if (mode === "mic") {
+      if (micError) {
+        show = true;
+        txt = "⚠ " + micError + " — 마이크 권한을 허용하거나 다시 시도해 주세요.";
+        btnTxt = "마이크 다시 시도";
+        kind = "mic";
+      }
+    } else if (mode === "ai" && source === "fallback") {
+      show = true;
+      txt = "⚠ " + (fallbackReason || "AI 다리 감지를 사용할 수 없어요.") + " 단순 움직임 모드로 동작 중이에요.";
+      btnTxt = "AI 다시 불러오기";
+      kind = "ai";
+    }
+    if (show) {
       modeNote.classList.remove("hide");
-      modeNoteText.textContent = "⚠ " + (fallbackReason || "AI 다리 감지를 사용할 수 없어요.") + " 단순 움직임 모드로 동작 중이에요.";
-      roi.style.display = "block";
+      modeNoteText.textContent = txt;
+      retryNoteBtn.textContent = btnTxt;
+      retryNoteBtn.dataset.kind = kind;
     } else {
       modeNote.classList.add("hide");
-      roi.style.display = "none";
     }
-    updateModeToggleUi();
+    const simpleActive = (mode === "simple") || (mode === "ai" && source === "fallback");
+    roi.style.display = simpleActive ? "block" : "none";
+    updateModeUi();
   }
 
   function clearOverlay() {
@@ -929,7 +1131,6 @@
   async function loadModel() {
     if (loadingModel) return;
     loadingModel = true;
-    simpleForced = false;
     source = "loading";
     landmarker = null;
     lastPoseError = "";
@@ -957,12 +1158,6 @@
         canTryCpu = (secondDelegate === "GPU");
       }
       landmarker = lmkr;
-      if (simpleForced) {
-        // user manually switched to simple mode while the model was loading
-        source = "fallback";
-        updateModeNote();
-        return;
-      }
       source = "ai";
       resetTracking();
       lastVideoTime = -1;
@@ -988,7 +1183,6 @@
       const lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("CPU"));
       landmarker = lmkr;
       activeDelegate = "CPU";
-      if (simpleForced) return;
       source = "ai";
       poseErrorCount = 0;
       lastPoseError = "";
@@ -1003,11 +1197,122 @@
     }
   }
 
-  function toggleMode() {
-    ensureAudio();
-    if (source === "fallback") {
-      // Switch back to AI leg detection (reuse model if it is still loaded)
-      simpleForced = false;
+  // --- Microphone input (착지·줄 소리) ---
+  function stopMic() {
+    try { if (micSource) micSource.disconnect(); } catch (_) {}
+    if (micStream) { try { micStream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    micStream = null;
+    micSource = null;
+    micAnalyser = null;
+    micBuf = null;
+    micByteBuf = null;
+    micReady = false;
+    micError = "";
+    micStarting = false;
+    micEnergy = 0;
+    micPrevEnergy = 0;
+    micOver = false;
+    micArmed = true;
+    micHighSince = 0;
+    micNoiseFloor = 0.01;
+    micThreshold = computeMicThreshold(getSens());
+    micMuteUntil = 0;
+    micBeepUntil = 0;
+  }
+
+  function startMic() {
+    if (micReady && micStream) return Promise.resolve(true);
+    if (micStartPromise) return micStartPromise;
+    micError = "";
+    micStarting = true;
+    updateModeNote();
+    updateStatus();
+    const p = (async () => {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("지원 안 함");
+        }
+        let s = null;
+        try {
+          // Raw audio: no echo cancelling / noise suppression / auto gain, so landing
+          // thumps and rope slaps stay sharp for onset detection.
+          s = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          });
+          micConstraintMode = "raw";
+        } catch (cErr) {
+          // iOS Safari may reject the advanced audio constraints → plain audio:true
+          micConstraintMode = "fallback";
+          s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        if (mode !== "mic") {
+          // switched away while the permission prompt was open
+          try { s.getTracks().forEach(t => t.stop()); } catch (_) {}
+          return false;
+        }
+        const ctx = ensureAudio();
+        if (!ctx) {
+          try { s.getTracks().forEach(t => t.stop()); } catch (_) {}
+          throw new Error("Web Audio 미지원");
+        }
+        try { if (ctx.state === "suspended") await ctx.resume(); } catch (_) {}
+        micStream = s;
+        micSource = ctx.createMediaStreamSource(s);
+        micAnalyser = ctx.createAnalyser();
+        micAnalyser.fftSize = 1024;
+        micAnalyser.smoothingTimeConstant = 0;
+        micBuf = new Float32Array(micAnalyser.fftSize);
+        micByteBuf = new Uint8Array(micAnalyser.fftSize);
+        micSource.connect(micAnalyser);   // analyser only — never to speakers (no feedback)
+        micReady = true;
+        micStarting = false;
+        micNoiseFloor = 0.01;
+        micThreshold = computeMicThreshold(getSens());
+        micEnergy = 0;
+        micPrevEnergy = 0;
+        micArmed = true;
+        micHighSince = 0;
+        micLastCountAt = 0;
+        micMuteUntil = 0;
+        micBeepUntil = 0;
+        updateModeNote();
+        updateSensUi();
+        updateMicGauge(performance.now());
+        updateStatus();
+        return true;
+      } catch (e) {
+        micReady = false;
+        micStarting = false;
+        micError = "마이크를 켜지 못했어요 (" + ((e && (e.name || e.message)) || "오류") + ")";
+        micStream = null;
+        micSource = null;
+        micAnalyser = null;
+        updateModeNote();
+        updateStatus();
+        return false;
+      } finally {
+        micStarting = false;
+      }
+    })();
+    micStartPromise = p;
+    p.then(() => { if (micStartPromise === p) micStartPromise = null; }, () => { if (micStartPromise === p) micStartPromise = null; });
+    return p;
+  }
+
+  function setMode(m) {
+    if (m !== "ai" && m !== "mic" && m !== "simple") return;
+    if (m === mode) { updateModeNote(); updateStatus(); return; }
+    if (countdownActive) cancelCountdown();
+    const prev = mode;
+    mode = m;
+    beepPref[prev] = countBeepOn;
+    countBeepOn = !!beepPref[m];
+    if (prev === "mic" && m !== "mic") stopMic();
+    if (m === "mic") {
+      resetTracking();
+      clearOverlay();
+    }
+    if (m === "ai") {
       if (landmarker) {
         source = "ai";
         poseErrorCount = 0;
@@ -1015,23 +1320,55 @@
         lastVideoTime = -1;
         lastVideoTs = 0;
         resetTracking();
-        updateModeNote();
-        updateStatus();
-      } else {
+        resetFallbackMotion();
+        clearOverlay();
+      } else if (!loadingModel) {
         loadModel();
       }
-    } else {
-      simpleForced = true;
-      enableFallback("수동으로 단순 움직임 모드로 전환했어요.", true);
     }
+    updateModeNote();
+    updateSensUi();
+    updateGauge();
+    updateMicGauge(performance.now());
+    updateStatus();
   }
 
-  if (modeToggleBtn) modeToggleBtn.addEventListener("click", toggleMode);
+  if (modeSeg) {
+    modeSeg.querySelectorAll(".mode-seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        ensureAudio();
+        const m = btn.dataset.mode;
+        setMode(m);
+        if (m === "mic" && !micReady) startMic();     // click gesture → safe to request the mic
+      });
+    });
+  }
 
-  retryAiBtn.addEventListener("click", () => {
+  if (beepBtn) {
+    beepBtn.addEventListener("click", () => {
+      ensureAudio();
+      countBeepOn = !countBeepOn;
+      beepPref[mode] = countBeepOn;
+      updateModeNote();
+      updateStatus();
+    });
+  }
+
+  if (micOnBtn) {
+    micOnBtn.addEventListener("click", () => {
+      ensureAudio();
+      startMic();
+    });
+  }
+
+  retryNoteBtn.addEventListener("click", () => {
     ensureAudio();
+    if (retryNoteBtn.dataset.kind === "mic") {
+      micError = "";
+      startMic();
+      return;
+    }
     if (source === "loading") return;
-    simpleForced = false;
     filesetRef = null;
     loadModel();
   });
@@ -1072,7 +1409,7 @@
           fallbackArmed = false;
           lastFallbackCountAt = now;
           count += 1;
-          beep(880, 0.04);
+          if (countBeepOn) beep(880, 0.04);
           flashHit();
           roi.classList.add("hit");
           setTimeout(() => roi.classList.remove("hit"), 120);
@@ -1086,6 +1423,132 @@
     drawSkeleton(null, false, now);
     updateGauge();
     updateStatus(now);
+  }
+
+  // --- Microphone sound detection: RMS energy + onset (sudden jump) peaks ---
+  function resetMicCountState() {
+    micArmed = true;
+    micPrevEnergy = 0;
+    micHighSince = 0;
+    micLastCountAt = 0;
+  }
+
+  function processMicEnergy(rms, now, synthetic) {
+    if (now === undefined) now = performance.now();
+    if (!(rms >= 0)) rms = 0;
+    const sens = getSens();
+    let th = computeMicThreshold(sens);
+    const muted = now < micMuteUntil;
+    const beeping = now < micBeepUntil;
+    const delta = rms - micPrevEnergy;
+    micPrevEnergy = rms;
+
+    // Background noise floor: slow EMA, only while quiet (below threshold).
+    // During the 3-2-1 countdown / mute windows the quiet gaps between ticks are
+    // measured faster, so the gym's ambient noise is calibrated before GO.
+    if (!beeping) {
+      if (countdownActive || muted) {
+        micNoiseFloor += (rms - micNoiseFloor) * 0.12;
+        micHighSince = 0;
+      } else if (rms < th) {
+        micNoiseFloor += (rms - micNoiseFloor) * 0.03;
+        micHighSince = 0;
+      } else {
+        // sustained loud background (fan / music): slowly raise the floor so it stops triggering
+        if (!micHighSince) micHighSince = now;
+        if (now - micHighSince > 1500) micNoiseFloor += (rms - micNoiseFloor) * 0.02;
+      }
+      if (micNoiseFloor < 0.0005) micNoiseFloor = 0.0005;
+      if (micNoiseFloor > 0.3) micNoiseFloor = 0.3;
+      th = computeMicThreshold(sens);
+    }
+    micThreshold = th;
+    micEnergy = rms;
+    micOver = rms >= th;
+
+    // Count: energy over the threshold AND jumped up (onset) from the previous frame,
+    // re-armed only after the sound falls back, with a 200ms cooldown (up to 5/sec).
+    if (!muted) {
+      if (rms < th * 0.7) micArmed = true;
+      if (micOver && micArmed) {
+        const onsetNeed = Math.max(th * MIC_ONSET_FRAC, 0.006);
+        if (delta >= onsetNeed && (now - micLastCountAt) >= MIC_COOLDOWN_MS) {
+          micArmed = false;
+          if (running && !countdownActive && !finished) {
+            micLastCountAt = now;
+            count += 1;
+            st.jumpFlashAt = now;
+            st.lastCountAt = now;
+            if (countBeepOn) {
+              // our own count beep: ignore the mic for 120ms so the beep is never re-counted
+              beep(880, 0.045);
+              micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_ECHO_MUTE_MS);
+            }
+            flashHit();
+            render();
+          }
+        }
+      }
+    }
+
+    updateMicGauge(now);
+    updateStatus(now);
+  }
+
+  function runMicFrame(now) {
+    tickFps(now);
+    if (!micSynthetic) {
+      if (audioCtx && audioCtx.state === "suspended" && now - lastCtxResumeTry > 800) {
+        lastCtxResumeTry = now;
+        try { audioCtx.resume(); } catch (_) {}
+      }
+      if (micReady && micAnalyser) {
+        let rms = 0;
+        try {
+          if (micAnalyser.getFloatTimeDomainData && micBuf) {
+            micAnalyser.getFloatTimeDomainData(micBuf);
+            let sum = 0;
+            for (let i = 0; i < micBuf.length; i++) { const v = micBuf[i]; sum += v * v; }
+            rms = Math.sqrt(sum / micBuf.length);
+          } else if (micAnalyser.getByteTimeDomainData && micByteBuf) {
+            micAnalyser.getByteTimeDomainData(micByteBuf);
+            let sum = 0;
+            for (let i = 0; i < micByteBuf.length; i++) { const v = (micByteBuf[i] - 128) / 128; sum += v * v; }
+            rms = Math.sqrt(sum / micByteBuf.length);
+          }
+        } catch (_) { rms = 0; }
+        processMicEnergy(rms, now, false);
+      } else {
+        micEnergy = 0;
+        micOver = false;
+        micThreshold = computeMicThreshold(getSens());
+      }
+    }
+    drawSkeleton(null, false, now);
+    updateMicGauge(now);
+    updateStatus(now);
+  }
+
+  function updateMicGauge(now) {
+    if (!micGauge) return;
+    if (mode !== "mic") {
+      micGauge.classList.add("hide");
+      return;
+    }
+    micGauge.classList.remove("hide");
+    if (now === undefined) now = performance.now();
+    const th = micThreshold || computeMicThreshold(getSens());
+    const over = micEnergy >= th;
+    mgFill.style.transform = "scaleY(" + micMeterFrac(micEnergy).toFixed(3) + ")";
+    mgFill.classList.toggle("over", over);
+    mgMark.style.bottom = (micMeterFrac(th) * 100).toFixed(1) + "%";
+    const valTxt = micEnergy.toFixed(2);
+    if (mgVal.textContent !== valTxt) mgVal.textContent = valTxt;
+    mgVal.classList.toggle("over", over);
+    const thTxt = "기준 " + th.toFixed(2);
+    if (mgTh.textContent !== thTxt) mgTh.textContent = thTxt;
+    micGauge.classList.toggle("hit", !!(micLastCountAt && now - micLastCountAt < 220));
+    refreshSensLabel();
   }
 
   // --- Pose processing: baseline, rise ratio, airborne/landed state machine ---
@@ -1275,7 +1738,7 @@
           st.lastCountAt = nowMs;
           st.jumpFlashAt = nowMs;
           count += 1;
-          beep(880, 0.045);
+          if (countBeepOn) beep(880, 0.045);
           flashHit();
           render();
         }
@@ -1332,10 +1795,10 @@
     updateStatus(nowMs);
   }
 
-  // --- Lift gauge (DOM): live rise vs. trigger line ---
+  // --- Lift gauge (DOM): live rise vs. trigger line (AI leg mode only) ---
   function updateGauge() {
     if (!liftGauge) return;
-    if (source === "fallback" || st.baseY === null || st.calibrating) {
+    if (mode !== "ai" || source === "fallback" || st.baseY === null || st.calibrating) {
       liftGauge.classList.add("hide");
       return;
     }
@@ -1464,17 +1927,33 @@
     const flashAge = st.jumpFlashAt ? (nowMs - st.jumpFlashAt) : Infinity;
     const flashing = flashAge >= 0 && flashAge < 280;
     const bounce = flashing ? 1 + 0.14 * Math.sin(Math.PI * (flashAge / 280)) : 1;
-    const hot = flashing || airborne;
+    const micLive = mode === "mic" && running && !countdownActive;
+    const hot = flashing || airborne || micLive;
     drawFootprint(fp.cxL, fp.cy, fp, -0.10, false, litL, hot, bounce);
     drawFootprint(fp.cxR, fp.cy, fp, 0.10, true, litR, hot, bounce);
     const bothLit = litL && litR;
     const fs = Math.max(12, Math.round(Math.min(cw, ch) * 0.032));
-    const labelText = bothLit ? "발 위치 OK!" : "여기에 발 맞추기";
+    let labelText;
+    let labelColor;
+    if (mode === "mic") {
+      labelText = running ? "🎤 소리로 세는 중!" : "여기에 서서 뛰기";
+      labelColor = flashing ? "#facc15" : (running ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
+    } else {
+      labelText = bothLit ? "발 위치 OK!" : "여기에 발 맞추기";
+      labelColor = flashing ? "#facc15" : (bothLit ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
+    }
     drawPill(
       labelText, cw / 2, fp.cy - fp.h * 0.5 - fs * 1.3, fs,
-      flashing ? "#facc15" : (bothLit ? "#a3e635" : "rgba(255, 255, 255, 0.95)"),
+      labelColor,
       "rgba(11, 13, 16, 0.66)"
     );
+    if (mode === "mic" && camError) {
+      const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
+      drawPill(
+        "카메라 없음 · 마이크로만 측정", cw / 2, ch * 0.3, fs2,
+        "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
+      );
+    }
 
     if (!lm) return;
     const ok = (i) => {
@@ -1544,15 +2023,28 @@
     dot(32, jointColor, 4);
   }
 
-  // --- v4 mini diagnostic bar text ---
+  // --- v5 mini diagnostic bar text ---
   function buildDiagText(now) {
+    if (mode === "mic") {
+      const parts = [APP_VERSION, "마이크"];
+      if (!micReady) {
+        parts.push(micStarting ? "여는중" : (micError ? "권한필요" : "꺼짐"));
+      } else {
+        parts.push("소음:" + micNoiseFloor.toFixed(2));
+        parts.push("음량:" + micEnergy.toFixed(2) + "/기준:" + micThreshold.toFixed(2));
+        if (now < micMuteUntil) parts.push("뮤트");
+      }
+      return parts.join(" · ");
+    }
+    const simpleDetect = (mode === "simple") || (mode === "ai" && source === "fallback");
     let modeTxt;
-    if (source === "loading") modeTxt = "AI로딩";
+    if (mode === "simple") modeTxt = "단순";
+    else if (source === "loading") modeTxt = "AI로딩";
     else if (source === "fallback") modeTxt = "단순";
     else modeTxt = "AI(" + (activeDelegate || "?") + ")";
     const parts = [APP_VERSION, modeTxt, fpsValue + "fps"];
     const th = jumpThreshMap[getSens()] || 0.025;
-    if (source === "fallback") {
+    if (simpleDetect) {
       const fbTh = fallbackThreshMap[getSens()] || 18;
       parts.push("차이:" + lastFallbackDiff.toFixed(1) + "/기준:" + fbTh);
     } else {
@@ -1574,12 +2066,19 @@
   function updateStatus(now) {
     if (now === undefined) now = performance.now();
     let text;
-    if (camError) {
+    if (mode === "mic") {
+      if (countdownActive) text = "출발 준비 " + cdLabel;
+      else if (finished) text = "종료!";
+      else if (micStarting) text = "마이크 권한 요청 중…";
+      else if (!micReady) text = micError ? "마이크 권한 필요" : "마이크 꺼짐";
+      else if (running) text = "측정 중 · 마이크";
+      else text = "준비 완료 · 마이크";
+    } else if (camError) {
       text = "권한 필요";
+    } else if (mode === "simple" || source === "fallback") {
+      text = finished ? "종료!" : (countdownActive ? ("출발 준비 " + cdLabel) : (running ? "측정 중 · 단순" : (stream ? "단순 감지 준비" : "대기")));
     } else if (source === "loading") {
       text = stream ? "AI 모델 불러오는 중…" : "대기";
-    } else if (source === "fallback") {
-      text = finished ? "종료!" : (countdownActive ? ("출발 준비 " + cdLabel) : (running ? "측정 중 · 단순" : (stream ? "단순 감지 준비" : "대기")));
     } else {
       if (!stream) text = "대기";
       else if (countdownActive) text = "출발 준비 " + cdLabel;
@@ -1592,7 +2091,7 @@
     if (statusPill.textContent !== text) statusPill.textContent = text;
     const diag = buildDiagText(now);
     if (diagBar && diagBar.textContent !== diag) diagBar.textContent = diag;
-    updateModeToggleUi();
+    updateModeUi();
   }
 
   // --- Main animation/detection loop ---
@@ -1601,9 +2100,15 @@
     const loop = () => {
       rafId = requestAnimationFrame(loop);
       const now = performance.now();
+
+      // Microphone mode works without the camera at all.
+      if (mode === "mic") {
+        runMicFrame(now);
+        return;
+      }
       if (!video.videoWidth || video.readyState < 2) return;
 
-      if (source === "ai" && landmarker) {
+      if (mode === "ai" && source === "ai" && landmarker) {
         if (video.currentTime === lastVideoTime) return;
         lastVideoTime = video.currentTime;
         lastVideoTs = Math.max(now, lastVideoTs + 1);
@@ -1630,8 +2135,14 @@
         lastPoseError = "";
         const lm = result && result.landmarks && result.landmarks[0];
         processPose(lm, now, video.videoWidth, video.videoHeight);
-      } else if (source === "fallback") {
+      } else if ((mode === "ai" && source === "fallback") || mode === "simple") {
         runFallbackFrame(now);
+      } else if (mode === "ai") {
+        // AI model still loading: keep the footprint overlay alive
+        tickFps(now);
+        drawSkeleton(null, false, now);
+        updateGauge();
+        updateStatus(now);
       }
     };
     rafId = requestAnimationFrame(loop);
@@ -1664,19 +2175,30 @@
       elapsedSec = 0;
       count = 0;
       finished = false;
+      resetMicCountState();
+      micMuteUntil = 0;
       render();
       updateStatus();
     });
   });
 
-  toggleBtn.addEventListener("click", () => {
+  toggleBtn.addEventListener("click", async () => {
     ensureAudio();               // unlock AudioContext inside user gesture (iOS Safari)
     if (countdownActive) {
       cancelCountdown();
       return;
     }
-    if (!stream) startCamera();
-    if (running) stopTimer(); else requestStart();
+    if (running) { stopTimer(); return; }
+    if (mode === "mic") {
+      if (!micReady) {
+        // first tap on 시작 asks for the microphone permission, then starts 3-2-1
+        const ok = await startMic();
+        if (!ok) return;
+      }
+    } else if (!stream) {
+      startCamera();
+    }
+    requestStart();
   });
 
   document.getElementById("minusBtn").addEventListener("click", () => {
@@ -1691,6 +2213,8 @@
     count = 0;
     finished = false;
     st.lastCountAt = 0;
+    resetMicCountState();
+    micMuteUntil = 0;
     render();
     updateStatus();
   });
@@ -1700,7 +2224,17 @@
     state: function() {
       const sens = getSens();
       const upThresh = jumpThreshMap[sens] || 0.025;
+      const now = performance.now();
+      const segActive = [];
+      if (modeSeg) {
+        modeSeg.querySelectorAll(".mode-seg-btn").forEach(b => {
+          if (b.classList.contains("active")) segActive.push(b.dataset.mode);
+        });
+      }
       return {
+        version: APP_VERSION,
+        mode: mode,
+        modeSegActive: segActive.join(","),
         source: source,
         ready: !!landmarker,
         running: running,
@@ -1729,38 +2263,88 @@
         gaugeThreshText: lgTh.textContent,
         gaugeMarkBottom: lgMark.style.bottom,
         sensValText: sensVal.textContent,
-        flashActive: !!(st.jumpFlashAt && performance.now() - st.jumpFlashAt < 280),
-        version: APP_VERSION,
+        flashActive: !!(st.jumpFlashAt && now - st.jumpFlashAt < 280),
         delegate: activeDelegate,
         preferredCpu: PREFER_CPU,
         isIOS: IS_IOS,
         isSafari: IS_SAFARI,
-        simpleForced: simpleForced,
+        simpleForced: false,
         airborneSince: st.airborneSince,
         diagText: diagBar ? diagBar.textContent : "",
-        diag: buildDiagText(performance.now()),
-        modeToggleText: modeToggleBtn ? modeToggleBtn.textContent : "",
+        diag: buildDiagText(now),
         poseErrorCount: poseErrorCount,
         lastPoseError: lastPoseError,
-        fps: fpsValue
+        fps: fpsValue,
+        camError: camError,
+        // --- v5 microphone mode ---
+        micReady: micReady,
+        micStarting: micStarting,
+        micError: micError,
+        micConstraintMode: micConstraintMode,
+        micNoiseFloor: micNoiseFloor,
+        micEnergy: micEnergy,
+        micThreshold: micThreshold,
+        micOver: micOver,
+        micArmed: micArmed,
+        micLastCountAt: micLastCountAt,
+        micMuteUntil: micMuteUntil,
+        micBeepUntil: micBeepUntil,
+        micMuted: now < micMuteUntil,
+        micMuteRemaining: Math.max(0, micMuteUntil - now),
+        micSynthetic: micSynthetic,
+        countBeep: countBeepOn,
+        beepBtnText: beepBtn ? beepBtn.textContent : "",
+        modeHintText: modeHint ? modeHint.textContent : "",
+        micOnBtnVisible: micOnBtn ? !micOnBtn.classList.contains("hide") : false,
+        micGaugeVisible: micGauge ? !micGauge.classList.contains("hide") : false,
+        micGaugeText: mgVal ? mgVal.textContent : "",
+        micGaugeThreshText: mgTh ? mgTh.textContent : "",
+        micGaugeFill: mgFill ? mgFill.style.transform : "",
+        micGaugeOver: mgFill ? mgFill.classList.contains("over") : false,
+        micGaugeMarkBottom: mgMark ? mgMark.style.bottom : "",
+        micGaugeHit: micGauge ? micGauge.classList.contains("hit") : false
       };
     },
     simulatePose: function(lm, nowMs) {
       processPose(lm, nowMs === undefined ? performance.now() : nowMs, 640, 480);
     },
-    toggleMode: function() { toggleMode(); },
+    injectMicEnergy: function(rms, nowMs) {
+      micSynthetic = true;
+      processMicEnergy(rms, nowMs === undefined ? performance.now() : nowMs, true);
+    },
+    setMicSynthetic: function(v) { micSynthetic = !!v; },
+    setMicNoise: function(v) {
+      micNoiseFloor = Number(v);
+      micThreshold = computeMicThreshold(getSens());
+      updateMicGauge(performance.now());
+    },
+    setMicMute: function(ms) { micMuteUntil = performance.now() + Math.max(0, Number(ms) || 0); },
+    setMicBeepUntil: function(ms) { micBeepUntil = performance.now() + Math.max(0, Number(ms) || 0); },
+    resetMicCountState: function() { resetMicCountState(); },
+    startMic: function() { return startMic(); },
+    stopMic: function() { stopMic(); },
+    setMode: function(m) { setMode(m); },
+    setBeep: function(v) {
+      countBeepOn = !!v;
+      beepPref[mode] = countBeepOn;
+      updateModeNote();
+      updateStatus();
+    },
+    toggleMode: function() { setMode(mode === "mic" ? "ai" : (mode === "ai" ? "simple" : "mic")); },
     setSens: function(v) { setSens(v); },
     setRunning: function(v) { running = !!v; if (running) finished = false; render(); updateStatus(); },
     setSource: function(s) { source = s; updateModeNote(); updateStatus(); },
-    resetTracking: function() { resetTracking(); updateGauge(); }
+    resetTracking: function() { resetTracking(); updateGauge(); },
+    startCountdown: function() { startCountdown(); },
+    cancelCountdown: function() { cancelCountdown(); }
   };
 
   render();
   updateModeNote();
   updateSensUi();
+  updateMicGauge(performance.now());
   updateStatus();
   ensureLoop();
-  loadModel();
   startCamera();
 })();
 </script>
