@@ -309,7 +309,7 @@
   .lg-val { font-size: 12px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
   .lg-val.over { color: var(--accent); }
   .lg-th { font-size: 9px; font-weight: 700; color: #fde047; white-space: nowrap; }
-  /* v8 fusion signal badges: sound ● / motion ● light up for 350ms after a hit */
+  /* v8/v9 fusion signal badges: sound ● / motion(leg) ● light up after a hit (350ms / 500ms) */
   .fusion-badges {
     position: absolute;
     left: 72px;
@@ -387,8 +387,8 @@
   .mode-seg {
     flex: 1;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
   }
   .mode-seg-btn {
     min-height: 42px;
@@ -406,7 +406,7 @@
     cursor: pointer;
   }
   @media (max-width: 430px) {
-    .mode-seg-btn { font-size: 11.5px; letter-spacing: -0.3px; padding: 3px 1px; }
+    .mode-seg-btn { font-size: 11px; letter-spacing: -0.4px; padding: 3px 1px; }
   }
   .mode-seg-btn.active {
     background: #3a3210;
@@ -504,8 +504,8 @@
     </div>
 
     <div id="fusionBadges" class="fusion-badges hide">
-      <div class="f-badge" id="fusionSoundBadge"><span class="f-dot"></span>소리</div>
-      <div class="f-badge" id="fusionMotionBadge"><span class="f-dot"></span>동작</div>
+      <div class="f-badge" id="fusionSoundBadge"><span class="f-dot"></span><span id="fusionSoundBadgeLabel">소리</span></div>
+      <div class="f-badge" id="fusionMotionBadge"><span class="f-dot"></span><span id="fusionMotionBadgeLabel">동작</span></div>
     </div>
 
     <div class="hud-sub">
@@ -513,7 +513,7 @@
       <div class="pill" id="statusPill">대기</div>
     </div>
 
-    <div id="diagBar" class="diag-bar">v8 · 초기화 중…</div>
+    <div id="diagBar" class="diag-bar">v9 · 초기화 중…</div>
 
     <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
 
@@ -541,20 +541,21 @@
     <div class="slider-row">
       <span>민감도</span>
       <input id="sens" type="range" min="1" max="10" step="1" value="7">
-      <span id="sensVal">7단계 · 소리0.009 / 동작12</span>
+      <span id="sensVal">7단계 · 소리0.009 / 다리2.5%</span>
     </div>
 
     <div class="mode-row">
       <div class="mode-seg" id="modeSeg" role="group" aria-label="감지 방식">
-        <button class="mode-seg-btn active" data-mode="fusion" type="button">소리+동작</button>
-        <button class="mode-seg-btn" data-mode="mic" type="button">마이크(소리)</button>
+        <button class="mode-seg-btn active" data-mode="fusion_ai" type="button">소리+AI</button>
+        <button class="mode-seg-btn" data-mode="fusion" type="button">소리+동작</button>
+        <button class="mode-seg-btn" data-mode="mic" type="button">마이크</button>
         <button class="mode-seg-btn" data-mode="ai" type="button">AI다리</button>
-        <button class="mode-seg-btn" data-mode="simple" type="button">단순움직임</button>
+        <button class="mode-seg-btn" data-mode="simple" type="button">동작</button>
       </div>
     </div>
 
     <div class="mic-row">
-      <span id="modeHint" class="mode-hint">소리+동작 융합 · '시작'을 누르면 마이크 권한을 요청해요</span>
+      <span id="modeHint" class="mode-hint">소리+AI다리 융합 · '시작'을 누르면 마이크 권한을 요청해요</span>
       <button id="beepBtn" class="beep-toggle" type="button">비프: 꺼짐</button>
       <button id="micOnBtn" class="mini-btn" type="button">🎤 마이크 켜기</button>
     </div>
@@ -575,7 +576,7 @@
   const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
   const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
   const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-  const APP_VERSION = "v8";
+  const APP_VERSION = "v9";
 
   // iOS Safari: @mediapipe/tasks-vision 0.10.14 GPU(WebGL) delegate often returns empty /
   // broken landmarks, so default to CPU there. Non-iOS tries GPU first, then CPU.
@@ -584,11 +585,24 @@
   const IS_SAFARI = /Safari/.test(UA) && !/Chrome|Chromium|Android|CriOS|FxiOS|EdgiOS/.test(UA);
   const PREFER_CPU = IS_IOS || IS_SAFARI;
 
-  // --- Detection mode: "fusion" (sound + motion) | "mic" (sound) | "ai" (legs) | "simple" (frame diff) ---
-  // v8: oh asked for sound + motion combined ("소리+동작"), so fusion is selected from the first open.
-  let mode = "fusion";
+  // --- Detection mode: "fusion_ai" (sound + AI legs) | "fusion" (sound + motion) | "mic" (sound) | "ai" (legs) | "simple" (frame diff) ---
+  // v9: oh asked for sound + AI legs combined ("ai 다리 랑 소리랑"); 소리+AI (fusion_ai) is the default.
+  let mode = "fusion_ai";
   let countBeepOn = false;
-  const beepPref = { fusion: false, mic: false, ai: true, simple: true };
+  const beepPref = { fusion_ai: false, fusion: false, mic: false, ai: true, simple: true };
+
+  // --- v9 Fusion AI (소리+AI다리): one count needs a mic onset AND a leg jump (airborne entry) within 500ms ---
+  const FUSION_AI_WINDOW_MS = 500;   // sound <-> AI leg jump pair window
+  const FUSION_AI_COOLDOWN_MS = 200; // min interval between counted pairs (no double count)
+  let lastLegHitAt = 0;              // time of the last AI leg jump hit (airborne entry)
+  let fusionAiLastCountAt = 0;       // time of the last counted pair (fusion_ai)
+  let lastSoundDotAt = 0;            // badge display: last sound hit (not cleared on match)
+  let lastLegDotAt = 0;              // badge display: last leg hit (not cleared on match)
+  function fusionAiRecent(hitAt, now) {
+    if (!hitAt) return false;
+    const dt = now - hitAt;
+    return dt >= 0 && dt <= FUSION_AI_WINDOW_MS;
+  }
 
   // --- v8 Fusion (소리+동작): one count needs a mic onset AND a ROI motion hit within 350ms ---
   const FUSION_WINDOW_MS = 350;      // sound <-> motion pair window
@@ -596,8 +610,9 @@
   let lastSoundHitAt = 0;            // time of the last mic onset hit
   let lastMotionHitAt = 0;           // time of the last ROI motion hit
   let fusionLastCountAt = 0;         // time of the last counted pair
-  function modeUsesMic(m) { return m === "mic" || m === "fusion"; }
-  function modeUsesCamera(m) { return m === "ai" || m === "simple" || m === "fusion"; }
+  function modeUsesMic(m) { return m === "mic" || m === "fusion" || m === "fusion_ai"; }
+  function modeUsesAi(m) { return m === "ai" || m === "fusion_ai"; }
+  function modeUsesCamera(m) { return m === "ai" || m === "simple" || m === "fusion" || m === "fusion_ai"; }
   function fusionRecent(hitAt, now) {
     if (!hitAt) return false;
     const dt = now - hitAt;
@@ -606,7 +621,11 @@
   function resetFusionCountState() {
     lastSoundHitAt = 0;
     lastMotionHitAt = 0;
+    lastLegHitAt = 0;
     fusionLastCountAt = 0;
+    fusionAiLastCountAt = 0;
+    lastSoundDotAt = 0;
+    lastLegDotAt = 0;
     lastFallbackDiff = 0;
   }
 
@@ -694,6 +713,8 @@
   const fusionBadges = document.getElementById("fusionBadges");
   const fusionSoundBadge = document.getElementById("fusionSoundBadge");
   const fusionMotionBadge = document.getElementById("fusionMotionBadge");
+  const fusionSoundBadgeLabel = document.getElementById("fusionSoundBadgeLabel");
+  const fusionMotionBadgeLabel = document.getElementById("fusionMotionBadgeLabel");
   const modeSeg = document.getElementById("modeSeg");
   const beepBtn = document.getElementById("beepBtn");
   const modeHint = document.getElementById("modeHint");
@@ -818,6 +839,15 @@
   }
   function refreshSensLabel() {
     const v = getSens();
+    if (mode === "fusion_ai") {
+      const mt = computeMicThreshold(v);
+      const th = jumpThreshMap[v] || 0.025;
+      const txt = v + "단계 · 소리" + mt.toFixed(3) + " / 다리" + (th * 100).toFixed(1) + "%";
+      if (sensVal.textContent !== txt) sensVal.textContent = txt;
+      if (mgTh) mgTh.textContent = "기준 " + mt.toFixed(3);
+      if (mgMark) mgMark.style.bottom = (micMeterFrac(mt) * 100).toFixed(1) + "%";
+      return;
+    }
     if (mode === "fusion") {
       const mt = computeMicThreshold(v);
       const ft = fallbackThreshMap[v] || 18;
@@ -1020,6 +1050,8 @@
           micLastCountAt = 0;
           lastSoundHitAt = 0;
           lastMotionHitAt = 0;
+          lastLegHitAt = 0;
+          fusionAiLastCountAt = 0;
         }
         playBell(0.45);
         beginTimer();
@@ -1136,7 +1168,7 @@
     startCamera();
   });
 
-  // --- Mode UI (4-way: 소리+동작 / 마이크(소리) / AI다리 / 단순움직임) ---
+  // --- Mode UI (5-way: 소리+AI / 소리+동작 / 마이크 / AI다리 / 동작) ---
   function updateModeUi() {
     if (modeSeg) {
       const btns = modeSeg.querySelectorAll(".mode-seg-btn");
@@ -1153,15 +1185,28 @@
     }
     if (micOnBtn) micOnBtn.classList.toggle("hide", !(modeUsesMic(mode) && !micReady && !micError && !micStarting));
     if (flipBtn) flipBtn.style.display = (mode === "mic") ? "none" : "";
-    // In fusion a denied camera does not cover the screen: the sound-only state is shown
+    // In fusion / fusion_ai a denied camera does not cover the screen: the sound-only state is shown
     // by the hint, the canvas pill and the note (with a retry button).
-    if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && mode !== "fusion" && camError));
+    if (camMsg) camMsg.classList.toggle("hide", !(mode !== "mic" && mode !== "fusion" && mode !== "fusion_ai" && camError));
     if (modeHint) {
       let hint;
-      if (mode === "fusion") {
+      if (mode === "fusion_ai") {
+        const beepTxt = countBeepOn ? "카운트 비프 켜짐" : "비프 꺼짐(자기 소리 차단)";
+        if (!micReady && micStarting) hint = "마이크 권한을 기다리는 중…";
+        else if (micReady && stream && source === "ai") hint = "소리와 AI다리가 0.5초 안에 함께 오면 +1 · " + beepTxt;
+        else if (micReady && stream && source === "loading") hint = "AI다리 모델 불러오는 중…";
+        else if (micReady && stream && source === "fallback") hint = "⚠ AI다리 감지를 못 써서 세지 않아요 · '소리+동작' 모드로 바꿔 주세요";
+        else if (micReady && camError) hint = "⚠ 카메라 꺼짐 · 소리만으로 세려면 '마이크' 모드로 바꿔 주세요";
+        else if (micReady) hint = "카메라 여는 중… · 소리+AI";
+        else if (micError && camError) hint = "⚠ 카메라·마이크 권한이 필요해요 (아래 '다시 시도')";
+        else if (micError) hint = "⚠ 마이크 꺼짐 · 소리와 AI다리를 함께 세려면 마이크를 허용해 주세요";
+        else if (stream) hint = "소리+AI다리 융합 · '시작'을 누르면 마이크 권한을 요청해요";
+        else if (camError) hint = "⚠ 카메라 꺼짐 · '🎤 마이크 켜기'로 소리를 켜 주세요 (AI다리는 카메라 허용 필요)";
+        else hint = "카메라 여는 중… · '🎤 마이크 켜기'로 소리를 켜 주세요";
+      } else if (mode === "fusion") {
         if (!micReady && micStarting) hint = "마이크 권한을 기다리는 중…";
         else if (micReady && stream) hint = "소리와 동작이 0.35초 안에 함께 오면 +1 · " + (countBeepOn ? "카운트 비프 켜짐" : "비프 꺼짐(자기 소리 차단)");
-        else if (micReady && camError) hint = "⚠ 카메라 꺼짐 · 동작 없이 소리만으로 세려면 '마이크(소리)' 모드로 바꿔 주세요";
+        else if (micReady && camError) hint = "⚠ 카메라 꺼짐 · 동작 없이 소리만으로 세려면 '마이크' 모드로 바꿔 주세요";
         else if (micReady) hint = "카메라 여는 중… · 소리+동작";
         else if (micError && camError) hint = "⚠ 카메라·마이크 권한이 필요해요 (아래 '다시 시도')";
         else if (micError) hint = "⚠ 마이크 꺼짐 · 소리와 동작을 함께 세려면 마이크를 허용해 주세요";
@@ -1176,7 +1221,7 @@
       } else if (mode === "simple") {
         hint = "화면 움직임으로 세요 · 기기를 고정하고 뛰어보세요";
       } else {
-        hint = source === "fallback" ? "AI 대신 단순 움직임으로 동작 중" : (source === "loading" ? "AI 모델 불러오는 중…" : "AI가 안 잡히면 '단순움직임'으로 바꿔보세요");
+        hint = source === "fallback" ? "AI 대신 단순 움직임으로 동작 중" : (source === "loading" ? "AI 모델 불러오는 중…" : "AI가 안 잡히면 '동작'으로 바꿔보세요");
       }
       if (modeHint.textContent !== hint) modeHint.textContent = hint;
     }
@@ -1187,22 +1232,28 @@
     let txt = "";
     let btnTxt = "다시 시도";
     let kind = "";
-    if (mode === "fusion") {
+    if (mode === "fusion" || mode === "fusion_ai") {
+      const isAi = mode === "fusion_ai";
       if (micError && camError) {
         show = true;
-        txt = "⚠ " + micError + " — 카메라 권한도 없어요. 마이크를 다시 허용하거나 '단순움직임' 모드로 바꿔 주세요.";
+        txt = "⚠ " + micError + " — 카메라 권한도 없어요. 마이크를 다시 허용하거나 '동작' 모드로 바꿔 주세요.";
         btnTxt = "마이크 다시 시도";
         kind = "mic";
       } else if (micError) {
         show = true;
-        txt = "⚠ " + micError + " — 소리와 동작을 함께 세려면 마이크를 허용해 주세요.";
+        txt = "⚠ " + micError + " — " + (isAi ? "소리와 AI다리를 함께 세려면" : "소리와 동작을 함께 세려면") + " 마이크를 허용해 주세요.";
         btnTxt = "마이크 다시 시도";
         kind = "mic";
       } else if (camError) {
         show = true;
-        txt = "⚠ 카메라 권한이 없어 동작을 감지할 수 없어요. 카메라를 허용하거나 '마이크(소리)' 모드로 바꿔 주세요.";
+        txt = "⚠ 카메라 권한이 없어 " + (isAi ? "AI다리를" : "동작을") + " 감지할 수 없어요. 카메라를 허용하거나 '마이크' 모드로 바꿔 주세요.";
         btnTxt = "카메라 다시 시도";
         kind = "cam";
+      } else if (isAi && source === "fallback") {
+        show = true;
+        txt = "⚠ " + (fallbackReason || "AI 다리 감지를 사용할 수 없어요.") + " '소리+동작' 모드로 바꾸면 소리와 화면 움직임으로 셀 수 있어요.";
+        btnTxt = "AI 다시 불러오기";
+        kind = "ai";
       }
     } else if (mode === "mic") {
       if (micError) {
@@ -1458,7 +1509,7 @@
   }
 
   function setMode(m) {
-    if (m !== "ai" && m !== "mic" && m !== "simple" && m !== "fusion") return;
+    if (m !== "ai" && m !== "mic" && m !== "simple" && m !== "fusion" && m !== "fusion_ai") return;
     if (m === mode) { updateModeNote(); updateStatus(); return; }
     if (countdownActive) cancelCountdown();
     const prev = mode;
@@ -1467,16 +1518,12 @@
     countBeepOn = !!beepPref[m];
     if (modeUsesMic(prev) && !modeUsesMic(m)) stopMic();
     resetFusionCountState();
-    if (m === "mic" || m === "fusion") {
+    if (m === "mic" || m === "fusion" || m === "fusion_ai" || m === "simple") {
       resetTracking();
       resetFallbackMotion();
       clearOverlay();
     }
-    if (m === "simple") {
-      resetFallbackMotion();
-      clearOverlay();
-    }
-    if (m === "ai") {
+    if (modeUsesAi(m)) {
       if (landmarker) {
         source = "ai";
         poseErrorCount = 0;
@@ -1628,6 +1675,42 @@
     return true;
   }
 
+  // --- v9 Fusion AI (소리+AI다리): count only when a sound onset and an AI leg jump land within 500ms ---
+  function tryFusionAiMatch(now) {
+    if (!(running && !countdownActive && !finished)) return false;
+    if ((now - fusionAiLastCountAt) < FUSION_AI_COOLDOWN_MS) return false;
+    if (!(fusionAiRecent(lastSoundHitAt, now) && fusionAiRecent(lastLegHitAt, now))) return false;
+    fusionAiLastCountAt = now;
+    // clear both pending times so one jump is never counted twice (once for sound, once for leg)
+    lastSoundHitAt = 0;
+    lastLegHitAt = 0;
+    count += 1;
+    st.jumpFlashAt = now;
+    st.lastCountAt = now;
+    if (countBeepOn) {
+      // our own count beep: ignore the mic for 120ms so the beep is never re-counted
+      beep(880, 0.045);
+      micMuteUntil = Math.max(micMuteUntil, performance.now() + MIC_ECHO_MUTE_MS);
+    }
+    flashHit();
+    render();
+    return true;
+  }
+
+  // Leg hit = the moment the feet break the rise threshold (airborne entry). Recording it
+  // there (not at landing) keeps it close to the rope/landing sound that the mic hears.
+  // In fusion_ai an AI jump alone NEVER increments count — only tryFusionAiMatch does.
+  function fusionAiLegHit(now) {
+    if (!(running && !countdownActive && !finished)) return false;
+    lastLegHitAt = now;
+    lastLegDotAt = now;
+    updateFusionBadges(now);
+    if (fusionAiRecent(lastSoundHitAt, now)) {
+      tryFusionAiMatch(now);
+    }
+    return true;
+  }
+
   function runFusionFrame(now) {
     tickFps(now);
     if (!micSynthetic) sampleMic(now);
@@ -1664,14 +1747,28 @@
 
   function updateFusionBadges(now) {
     if (!fusionBadges) return;
-    if (mode !== "fusion") {
+    if (mode !== "fusion" && mode !== "fusion_ai") {
       fusionBadges.classList.add("hide");
       return;
     }
     fusionBadges.classList.remove("hide");
     if (now === undefined) now = performance.now();
-    fusionSoundBadge.classList.toggle("on", fusionRecent(lastSoundHitAt, now));
-    fusionMotionBadge.classList.toggle("on", fusionRecent(lastMotionHitAt, now));
+    const isAi = mode === "fusion_ai";
+    if (fusionMotionBadgeLabel) {
+      const lbl = isAi ? "다리" : "동작";
+      if (fusionMotionBadgeLabel.textContent !== lbl) fusionMotionBadgeLabel.textContent = lbl;
+    }
+    if (fusionSoundBadgeLabel) {
+      const slbl = "소리";
+      if (fusionSoundBadgeLabel.textContent !== slbl) fusionSoundBadgeLabel.textContent = slbl;
+    }
+    if (isAi) {
+      fusionSoundBadge.classList.toggle("on", fusionAiRecent(lastSoundDotAt, now));
+      fusionMotionBadge.classList.toggle("on", fusionAiRecent(lastLegDotAt, now));
+    } else {
+      fusionSoundBadge.classList.toggle("on", fusionRecent(lastSoundHitAt, now));
+      fusionMotionBadge.classList.toggle("on", fusionRecent(lastMotionHitAt, now));
+    }
   }
 
   // --- Microphone sound detection: RMS energy + onset (sudden jump) peaks ---
@@ -1733,6 +1830,18 @@
               if (fusionRecent(lastMotionHitAt, now)) {
                 tryFusionCount(now);
               }
+            }
+          } else if (mode === "fusion_ai") {
+            // v9: sound onset is one half of a fusion_ai pair; the other half (AI leg jump)
+            // must land within FUSION_AI_WINDOW_MS (500ms), either before or after now.
+            micLastCountAt = now;
+            if (running && !countdownActive && !finished) {
+              lastSoundHitAt = now;
+              lastSoundDotAt = now;
+              if (fusionAiRecent(lastLegHitAt, now)) {
+                tryFusionAiMatch(now);
+              }
+              updateFusionBadges(now);
             }
           } else if (running && !countdownActive && !finished) {
             micLastCountAt = now;
@@ -1823,7 +1932,7 @@
 
   function updateMicGauge(now) {
     if (!micGauge) return;
-    if (mode !== "mic" && mode !== "fusion") {
+    if (mode !== "mic" && mode !== "fusion" && mode !== "fusion_ai") {
       micGauge.classList.add("hide");
       return;
     }
@@ -2026,7 +2135,7 @@
         // never pull the baseline up to a foot that is still descending.
         if (sy > st.baseY) st.baseY += (sy - st.baseY) * 0.35;
         st.baseX += (sx - st.baseX) * 0.15;
-        if (running && !countdownActive && (nowMs - st.lastCountAt) >= COUNT_COOLDOWN_MS) {
+        if (mode !== "fusion_ai" && running && !countdownActive && (nowMs - st.lastCountAt) >= COUNT_COOLDOWN_MS) {
           st.lastCountAt = nowMs;
           st.jumpFlashAt = nowMs;
           count += 1;
@@ -2050,6 +2159,10 @@
       st.underFrames = 0;
       st.bandSince = 0;
       st.lowerSince = 0;
+      if (mode === "fusion_ai") {
+        // v9: record the leg hit at airborne entry; counting happens only in tryFusionAiMatch
+        fusionAiLegHit(nowMs);
+      }
     } else {
       // --- baseline (floor) tracking while grounded ---
       if (riseRatio < -0.05) {
@@ -2227,7 +2340,10 @@
     const fs = Math.max(12, Math.round(Math.min(cw, ch) * 0.032));
     let labelText;
     let labelColor;
-    if (mode === "fusion") {
+    if (mode === "fusion_ai") {
+      labelText = running ? "🎤 소리+AI다리 세는 중!" : "여기에 서서 뛰기";
+      labelColor = flashing ? "#facc15" : (running ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
+    } else if (mode === "fusion") {
       labelText = running ? "🎤 소리+동작 세는 중!" : "여기에 서서 뛰기";
       labelColor = flashing ? "#facc15" : (running ? "#a3e635" : "rgba(255, 255, 255, 0.95)");
     } else if (mode === "mic") {
@@ -2242,16 +2358,23 @@
       labelColor,
       "rgba(11, 13, 16, 0.66)"
     );
-    if (mode === "fusion" && camError) {
+    const fusionLike = (mode === "fusion" || mode === "fusion_ai");
+    if (fusionLike && camError) {
       const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
       drawPill(
-        "카메라 꺼짐 · 소리만으로 세려면 '마이크(소리)' 모드", cw / 2, ch * 0.3, fs2,
+        "카메라 꺼짐 · 소리만으로 세려면 '" + (mode === "fusion_ai" ? "마이크" : "마이크(소리)") + "' 모드", cw / 2, ch * 0.3, fs2,
         "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
       );
-    } else if (mode === "fusion" && micError && !camError) {
+    } else if (fusionLike && micError && !camError) {
       const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
       drawPill(
-        "마이크 꺼짐 · 소리와 동작을 함께 세려면 마이크 필요", cw / 2, ch * 0.3, fs2,
+        mode === "fusion_ai" ? "마이크 꺼짐 · 소리와 AI다리를 함께 세려면 마이크 필요" : "마이크 꺼짐 · 소리와 동작을 함께 세려면 마이크 필요", cw / 2, ch * 0.3, fs2,
+        "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
+      );
+    } else if (mode === "fusion_ai" && source === "fallback" && !camError) {
+      const fs2 = Math.max(13, Math.round(Math.min(cw, ch) * 0.034));
+      drawPill(
+        "AI다리 꺼짐 · '소리+동작' 모드로 바꿔 주세요", cw / 2, ch * 0.3, fs2,
         "rgba(255, 255, 255, 0.95)", "rgba(11, 13, 16, 0.7)"
       );
     } else if (mode === "mic" && camError) {
@@ -2330,8 +2453,38 @@
     dot(32, jointColor, 4);
   }
 
-  // --- v8 mini diagnostic bar text ---
+  // --- v8/v9 mini diagnostic bar text ---
   function buildDiagText(now) {
+    if (mode === "fusion_ai") {
+      const ctxState = !audioCtx ? "off" : (audioCtx.state === "running" ? "run" : (audioCtx.state === "suspended" ? "sus" : (audioCtx.state === "interrupted" ? "int" : String(audioCtx.state || "?").slice(0, 3))));
+      let trackLive = false;
+      try { trackLive = !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) {}
+      const trkState = !micStream ? (micSimReady ? "sim" : "off") : (trackLive ? "live" : "end");
+      const aiTxt = source === "ai" ? (activeDelegate || "?") : (source === "loading" ? "로딩" : "불가");
+      const parts = [APP_VERSION, "소리+AI(" + aiTxt + "/" + ctxState + "/" + trkState + ")", fpsValue + "fps"];
+      if (!micReady && !micSimReady) {
+        parts.push("소리:" + (micStarting ? "여는중" : (micError ? "권한필요" : "꺼짐")));
+      } else {
+        parts.push("소리:" + micEnergy.toFixed(3) + (fusionAiRecent(lastSoundDotAt, now) ? "(●)" : "") + "/" + micThreshold.toFixed(3));
+      }
+      if (source === "loading") {
+        parts.push("다리:로딩");
+      } else if (source === "fallback") {
+        parts.push("다리:불가");
+      } else {
+        const lmN = st.diagLmCount || 0;
+        let leg;
+        if (!lmN) leg = "다리:없음(lm=0)";
+        else if (st.diagFootVis > LOWER_VIS) leg = (st.baseY === null || st.calibrating) ? "다리:보정" : "다리:OK";
+        else leg = "다리:없음(lm=" + lmN + ",v=" + Math.max(0, st.diagFootVis).toFixed(2) + ")";
+        if (fusionAiRecent(lastLegDotAt, now)) leg += "(●)";
+        parts.push(leg);
+      }
+      if (micReady || micSimReady) parts.push("최고:" + micPeakHold.toFixed(3));
+      if (camError) parts.push("캠꺼짐");
+      if (now < micMuteUntil) parts.push("뮤트");
+      return parts.join(" · ");
+    }
     if (mode === "fusion") {
       const ctxState = !audioCtx ? "off" : (audioCtx.state === "running" ? "run" : (audioCtx.state === "suspended" ? "sus" : (audioCtx.state === "interrupted" ? "int" : String(audioCtx.state || "?").slice(0, 3))));
       let trackLive = false;
@@ -2396,7 +2549,18 @@
   function updateStatus(now) {
     if (now === undefined) now = performance.now();
     let text;
-    if (mode === "fusion") {
+    if (mode === "fusion_ai") {
+      if (countdownActive) text = "출발 준비 " + cdLabel;
+      else if (finished) text = "종료!";
+      else if (micStarting) text = "마이크 권한 요청 중…";
+      else if (running) text = "측정 중 · 소리+AI다리";
+      else if (micReady && camError) text = "준비 완료 · 소리만";
+      else if (micReady && stream) text = source === "loading" ? "AI 모델 불러오는 중…" : (source === "fallback" ? "AI다리 불가 · 소리+동작 추천" : "준비 완료 · 소리+AI");
+      else if (micError && stream) text = "마이크 꺼짐 · AI다리만";
+      else if (micError && camError) text = "권한 필요";
+      else if (stream) text = "마이크 켜기 필요";
+      else text = "대기";
+    } else if (mode === "fusion") {
       if (countdownActive) text = "출발 준비 " + cdLabel;
       else if (finished) text = "종료!";
       else if (micStarting) text = "마이크 권한 요청 중…";
@@ -2435,6 +2599,67 @@
     updateModeUi();
   }
 
+  // --- AI pose detection for one new video frame (shared by AI다리 and 소리+AI modes) ---
+  function runAiPoseFrame(now) {
+    if (video.currentTime === lastVideoTime) return;
+    lastVideoTime = video.currentTime;
+    lastVideoTs = Math.max(now, lastVideoTs + 1);
+    let result = null;
+    try {
+      result = landmarker.detectForVideo(video, lastVideoTs);
+      poseErrorCount = 0;
+    } catch (err) {
+      poseErrorCount += 1;
+      lastPoseError = String((err && err.message) || err || "").slice(0, 36);
+      if (poseErrorCount === 1) console.warn("detectForVideo 오류:", err);
+      updateStatus(now);
+      if (poseErrorCount >= 10) {
+        poseErrorCount = 0;
+        if (canTryCpu) {
+          canTryCpu = false;
+          switchToCpu();
+        } else {
+          enableFallback("AI 다리 추적에 오류가 났어요.");
+        }
+      }
+      return;
+    }
+    lastPoseError = "";
+    const lm = result && result.landmarks && result.landmarks[0];
+    processPose(lm, now, video.videoWidth, video.videoHeight);
+  }
+
+  // --- v9 소리+AI다리 frame: mic is sampled every RAF; AI pose runs on each new video frame ---
+  // It keeps running even while the camera is missing so the mic side and the hint stay live.
+  function runFusionAiFrame(now) {
+    if (!micSynthetic) sampleMic(now);
+    updateMicGauge(now);
+    updateFusionBadges(now);
+    if (video.videoWidth && video.readyState >= 2) {
+      if (source === "ai" && landmarker) {
+        runAiPoseFrame(now);
+      } else if (source === "fallback") {
+        // AI unavailable: 소리+AI does not fall back to frame-motion counting
+        drawSkeleton(null, false, now);
+        updateGauge();
+        updateStatus(now);
+      } else {
+        // AI model still loading: keep the footprint overlay alive
+        tickFps(now);
+        drawSkeleton(null, false, now);
+        updateGauge();
+        updateStatus(now);
+      }
+    } else {
+      // no camera frame yet / camera denied: still show the guide + camera-off pill
+      if (camError || source === "fallback") {
+        drawSkeleton(null, false, now);
+        updateGauge();
+      }
+      updateStatus(now);
+    }
+  }
+
   // --- Main animation/detection loop ---
   function ensureLoop() {
     if (rafId) cancelAnimationFrame(rafId);
@@ -2453,35 +2678,15 @@
         runFusionFrame(now);
         return;
       }
+      // Fusion AI (소리+AI다리): mic sampling at RAF speed + MediaPipe AI legs on new frames.
+      if (mode === "fusion_ai") {
+        runFusionAiFrame(now);
+        return;
+      }
       if (!video.videoWidth || video.readyState < 2) return;
 
       if (mode === "ai" && source === "ai" && landmarker) {
-        if (video.currentTime === lastVideoTime) return;
-        lastVideoTime = video.currentTime;
-        lastVideoTs = Math.max(now, lastVideoTs + 1);
-        let result = null;
-        try {
-          result = landmarker.detectForVideo(video, lastVideoTs);
-          poseErrorCount = 0;
-        } catch (err) {
-          poseErrorCount += 1;
-          lastPoseError = String((err && err.message) || err || "").slice(0, 36);
-          if (poseErrorCount === 1) console.warn("detectForVideo 오류:", err);
-          updateStatus(now);
-          if (poseErrorCount >= 10) {
-            poseErrorCount = 0;
-            if (canTryCpu) {
-              canTryCpu = false;
-              switchToCpu();
-            } else {
-              enableFallback("AI 다리 추적에 오류가 났어요.");
-            }
-          }
-          return;
-        }
-        lastPoseError = "";
-        const lm = result && result.landmarks && result.landmarks[0];
-        processPose(lm, now, video.videoWidth, video.videoHeight);
+        runAiPoseFrame(now);
       } else if ((mode === "ai" && source === "fallback") || mode === "simple") {
         runFallbackFrame(now);
       } else if (mode === "ai") {
@@ -2677,14 +2882,28 @@
         lastSoundHitAt: lastSoundHitAt,
         lastMotionHitAt: lastMotionHitAt,
         fusionLastCountAt: fusionLastCountAt,
-        soundLit: fusionRecent(lastSoundHitAt, now),
+        soundLit: mode === "fusion_ai" ? fusionAiRecent(lastSoundDotAt, now) : fusionRecent(lastSoundHitAt, now),
         motionLit: fusionRecent(lastMotionHitAt, now),
         lastFallbackDiff: lastFallbackDiff,
         motionThresh: fallbackThreshMap[sens] || 18,
         cameraOn: !!stream,
         fusionBadgesVisible: fusionBadges ? !fusionBadges.classList.contains("hide") : false,
         fusionSoundOn: fusionSoundBadge ? fusionSoundBadge.classList.contains("on") : false,
-        fusionMotionOn: fusionMotionBadge ? fusionMotionBadge.classList.contains("on") : false
+        fusionMotionOn: fusionMotionBadge ? fusionMotionBadge.classList.contains("on") : false,
+        fusionMotionBadgeText: fusionMotionBadgeLabel ? fusionMotionBadgeLabel.textContent : "",
+        // --- v9 fusion_ai (소리+AI다리) ---
+        fusionAiWindowMs: FUSION_AI_WINDOW_MS,
+        fusionAiCooldownMs: FUSION_AI_COOLDOWN_MS,
+        lastLegHitAt: lastLegHitAt,
+        fusionAiLastCountAt: fusionAiLastCountAt,
+        lastSoundDotAt: lastSoundDotAt,
+        lastLegDotAt: lastLegDotAt,
+        pendingSound: fusionAiRecent(lastSoundHitAt, now),
+        pendingLeg: fusionAiRecent(lastLegHitAt, now),
+        legLit: fusionAiRecent(lastLegDotAt, now),
+        modeUsesMic: modeUsesMic(mode),
+        modeUsesAi: modeUsesAi(mode),
+        modeUsesCamera: modeUsesCamera(mode)
       };
     },
     // v8 test hook: feed a ROI frame-difference sample as a motion hit at nowMs
@@ -2696,6 +2915,14 @@
       updateFusionBadges(t);
       updateStatus(t);
       return { diff: d, th: th, hit: hit, count: count, lastSoundHitAt: lastSoundHitAt, lastMotionHitAt: lastMotionHitAt, fusionLastCountAt: fusionLastCountAt };
+    },
+    // v9 test hook: feed an AI leg hit (airborne entry) directly, bypassing landmarks
+    injectFusionAiLegHit: function(nowMs) {
+      const t = nowMs === undefined ? performance.now() : nowMs;
+      const hit = fusionAiLegHit(t);
+      updateFusionBadges(t);
+      updateStatus(t);
+      return { hit: hit, count: count, lastSoundHitAt: lastSoundHitAt, lastLegHitAt: lastLegHitAt, fusionAiLastCountAt: fusionAiLastCountAt };
     },
     resetFusionCountState: function() { resetFusionCountState(); },
     simulatePose: function(lm, nowMs) {
@@ -2736,7 +2963,11 @@
       updateModeNote();
       updateStatus();
     },
-    toggleMode: function() { setMode(mode === "fusion" ? "mic" : (mode === "mic" ? "ai" : (mode === "ai" ? "simple" : "fusion"))); },
+    toggleMode: function() {
+      const order = ["fusion_ai", "fusion", "mic", "ai", "simple"];
+      const i = order.indexOf(mode);
+      setMode(order[(i + 1) % order.length]);
+    },
     setSens: function(v) { setSens(v); },
     setRunning: function(v) { running = !!v; if (running) finished = false; render(); updateStatus(); },
     setSource: function(s) { source = s; updateModeNote(); updateStatus(); },
@@ -2751,6 +2982,7 @@
   updateMicGauge(performance.now());
   updateFusionBadges(performance.now());
   updateStatus();
+  if (modeUsesAi(mode)) loadModel();
   ensureLoop();
   startCamera();
 })();
