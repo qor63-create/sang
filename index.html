@@ -2364,7 +2364,7 @@
         micGaugeMax: MIC_GAUGE_MAX,
         audioCtxState: audioCtx ? audioCtx.state : "none",
         hasSilentSink: !!micSilentGain,
-        micTrackLive: (function() { try { return !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) { return false; } })();
+        micTrackLive: (function() { try { return !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) { return false; } })(),
         micThreshold: micThreshold,
         micOver: micOver,
         micArmed: micArmed,
