@@ -43,16 +43,27 @@
   }
   video.mirror { transform: scaleX(-1); }
 
-  /* Detection guide box */
+  /* Pose skeleton overlay */
+  #overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Detection guide box (fallback simple-motion mode only) */
   .roi {
     position: absolute;
     left: 20%;
     right: 20%;
-    top: 18%;
-    bottom: 38%;
+    top: 42%;
+    bottom: 8%;
     border: 2px dashed rgba(250, 204, 21, 0.55);
     border-radius: 16px;
     pointer-events: none;
+    z-index: 1;
   }
   .roi.hit {
     border-color: var(--good);
@@ -70,6 +81,7 @@
     align-items: flex-start;
     gap: 10px;
     pointer-events: none;
+    z-index: 2;
   }
   .hud-box {
     background: rgba(11, 13, 16, 0.72);
@@ -79,6 +91,11 @@
     border-radius: 16px;
     padding: 8px 14px;
     min-width: 120px;
+    transition: border-color 0.12s, box-shadow 0.12s;
+  }
+  .hud-box.hit {
+    border-color: var(--good);
+    box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.55);
   }
   .hud-box.right { text-align: right; }
   .hud-lbl {
@@ -98,11 +115,14 @@
   .hud-sub {
     position: absolute;
     left: 12px;
+    right: 132px;
     bottom: 12px;
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: center;
     pointer-events: none;
+    z-index: 2;
   }
   .pill {
     background: rgba(11, 13, 16, 0.72);
@@ -126,6 +146,7 @@
     font-size: 14px;
     font-weight: 700;
     cursor: pointer;
+    z-index: 2;
   }
 
   .cam-msg {
@@ -141,8 +162,40 @@
     background: rgba(11, 13, 16, 0.86);
     font-size: 15px;
     line-height: 1.5;
+    z-index: 2;
   }
   .cam-msg.hide { display: none; }
+
+  /* 3-2-1-GO countdown */
+  .countdown {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 3;
+    pointer-events: none;
+    font-size: clamp(96px, 32vw, 220px);
+    font-weight: 900;
+    color: rgba(255, 255, 255, 0.92);
+    text-shadow: 0 0 30px rgba(250, 204, 21, 0.75), 0 4px 18px rgba(0, 0, 0, 0.6);
+    font-variant-numeric: tabular-nums;
+  }
+  .countdown.hide { display: none; }
+  .countdown.go {
+    color: rgba(74, 222, 128, 0.95);
+    font-size: clamp(64px, 22vw, 150px);
+    text-shadow: 0 0 36px rgba(74, 222, 128, 0.8), 0 4px 18px rgba(0, 0, 0, 0.6);
+  }
+  .countdown span {
+    display: inline-block;
+    animation: cd-pop 0.95s ease-out both;
+  }
+  @keyframes cd-pop {
+    0% { transform: scale(1.4); opacity: 0; }
+    18% { transform: scale(1.0); opacity: 1; }
+    100% { transform: scale(0.9); opacity: 0.82; }
+  }
 
   /* Bottom controls */
   .controls {
@@ -198,20 +251,43 @@
     color: #cbd5e1;
   }
   .slider-row input { flex: 1; accent-color: var(--accent); }
+  .mode-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #fca5a5;
+    line-height: 1.4;
+  }
+  .mode-note.hide { display: none; }
+  .mode-note button {
+    flex: none;
+    min-height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid #7f1d1d;
+    background: #3b1818;
+    color: #fecaca;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
 </style>
 </head>
 <body>
 <div class="app">
   <div class="cam-wrap">
     <video id="video" playsinline autoplay muted></video>
-    <div id="roi" class="roi"></div>
+    <canvas id="overlay"></canvas>
+    <div id="roi" class="roi" style="display:none"></div>
+    <div id="countdown" class="countdown hide" aria-live="polite"></div>
 
     <div class="hud-top">
       <div class="hud-box">
         <div class="hud-lbl" id="timeLabel">남은 시간</div>
         <div class="hud-val time" id="timeDisplay">01:00</div>
       </div>
-      <div class="hud-box right">
+      <div class="hud-box right" id="countBox">
         <div class="hud-lbl">줄넘기</div>
         <div class="hud-val cnt" id="countDisplay">0</div>
       </div>
@@ -250,22 +326,44 @@
       <input id="sens" type="range" min="1" max="5" step="1" value="3">
       <span id="sensVal">보통(3)</span>
     </div>
+
+    <div id="modeNote" class="mode-note hide">
+      <span id="modeNoteText"></span>
+      <button id="retryAiBtn" type="button">AI 다시 불러오기</button>
+    </div>
   </div>
 </div>
 
 <script>
 (function() {
+  "use strict";
+
+  // --- MediaPipe Tasks Vision (Pose Landmarker) ---
+  const VISION_VERSION = "0.10.14";
+  const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
+  const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
+  const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+
   const video = document.getElementById("video");
+  const overlay = document.getElementById("overlay");
+  const octx = overlay.getContext("2d");
+  const countdownEl = document.getElementById("countdown");
   const roi = document.getElementById("roi");
   const camMsg = document.getElementById("camMsg");
   const timeLabel = document.getElementById("timeLabel");
   const timeDisplay = document.getElementById("timeDisplay");
   const countDisplay = document.getElementById("countDisplay");
+  const countBox = document.getElementById("countBox");
   const rpmDisplay = document.getElementById("rpmDisplay");
   const statusPill = document.getElementById("statusPill");
   const toggleBtn = document.getElementById("toggleBtn");
   const sensInput = document.getElementById("sens");
   const sensVal = document.getElementById("sensVal");
+  const modeNote = document.getElementById("modeNote");
+  const modeNoteText = document.getElementById("modeNoteText");
+  const retryAiBtn = document.getElementById("retryAiBtn");
+  const flipBtn = document.getElementById("flipBtn");
+  const openCamBtn = document.getElementById("openCamBtn");
 
   let stream = null;
   let facingMode = "user";
@@ -273,98 +371,222 @@
   let elapsedSec = 0;
   let count = 0;
   let running = false;
+  let finished = false;
   let tickId = null;
   let rafId = null;
+  let camError = false;
 
+  // --- Audio ---
   let audioCtx = null;
-  function beep(freq = 880, dur = 0.05) {
+  function ensureAudio() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) {
+      try { audioCtx = new AC(); } catch (_) { return null; }
+    }
+    if (audioCtx.state === "suspended") {
+      try { audioCtx.resume(); } catch (_) {}
+    }
+    return audioCtx;
+  }
+  function tone(freq, startAt, dur, peak, type) {
+    if (!audioCtx) return;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = type || "sine";
+    o.frequency.setValueAtTime(freq, startAt);
+    g.gain.setValueAtTime(0.0001, startAt);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), startAt + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+    o.connect(g);
+    g.connect(audioCtx.destination);
+    o.start(startAt);
+    o.stop(startAt + dur + 0.04);
+  }
+  function beep(freq, dur) {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    try { tone(freq || 880, ctx.currentTime + 0.005, dur || 0.05, 0.1, "sine"); } catch (_) {}
+  }
+  // 3, 2, 1: short low tick
+  function playTick() {
+    const ctx = ensureAudio();
+    if (!ctx) return;
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === "suspended") audioCtx.resume();
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.frequency.value = freq;
-      g.gain.value = 0.08;
-      o.connect(g); g.connect(audioCtx.destination);
-      o.start(); o.stop(audioCtx.currentTime + dur);
+      const t0 = ctx.currentTime + 0.005;
+      tone(660, t0, 0.14, 0.16, "sine");
+      tone(1320, t0, 0.06, 0.035, "sine");
+    } catch (_) {}
+  }
+  // 0s / finish: bright long bell chord, fading out
+  function playBell(dur) {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    if (!dur) dur = 0.45;
+    try {
+      const t0 = ctx.currentTime + 0.005;
+      tone(1046.5, t0, dur, 0.17, "sine");
+      tone(1318.5, t0, dur, 0.13, "sine");
+      tone(2093.0, t0, dur * 0.75, 0.05, "sine");
+      tone(523.25, t0, dur, 0.06, "triangle");
     } catch (_) {}
   }
 
   const sensNames = { 1: "둔감(1)", 2: "낮음(2)", 3: "보통(3)", 4: "민감(4)", 5: "매우(5)" };
-  const threshMap = { 1: 30, 2: 24, 3: 18, 4: 13, 5: 9 };
+  // Jump trigger threshold: fraction of leg length (hip->ankle) the ankles must rise above baseline
+  const jumpThreshMap = { 1: 0.14, 2: 0.10, 3: 0.07, 4: 0.05, 5: 0.035 };
+  // Fallback simple-motion thresholds (frame diff, 0-255)
+  const fallbackThreshMap = { 1: 30, 2: 24, 3: 18, 4: 13, 5: 9 };
   sensInput.addEventListener("input", () => { sensVal.textContent = sensNames[sensInput.value]; });
 
-  async function startCamera() {
-    if (stream) {
-      stream.getTracks().forEach(t => t.stop());
-      stream = null;
-    }
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
-      video.srcObject = stream;
-      video.classList.toggle("mirror", facingMode === "user");
-      camMsg.classList.add("hide");
-      statusPill.textContent = "카메라 준비";
-      startMotionLoop();
-    } catch (e) {
-      camMsg.classList.remove("hide");
-      statusPill.textContent = "권한 필요";
-    }
+  // --- Detection mode state ---
+  let source = "loading";      // "loading" | "ai" | "fallback"
+  let landmarker = null;
+  let filesetRef = null;
+  let loadingModel = false;
+  let rebuilding = false;
+  let canTryCpu = false;
+  let fallbackReason = "";
+  let lastVideoTime = -1;
+  let lastVideoTs = 0;
+  let poseErrorCount = 0;
+
+  // --- Jump state machine (baseline + airborne/landed cycle) ---
+  const st = {
+    baseY: null,          // floor/ankle baseline y (normalized by video height)
+    baseX: null,
+    legLen: null,         // hip-mid -> ankle-mid distance in height-normalized units
+    smoothY: null,
+    smoothX: null,
+    calibStart: 0,
+    calibSamples: [],
+    calibrating: false,
+    airborne: false,
+    overFrames: 0,
+    underFrames: 0,
+    bandSince: 0,
+    lowerSince: 0,
+    lastSeenAt: 0,
+    lastCountAt: 0
+  };
+
+  function resetTracking() {
+    st.baseY = null;
+    st.baseX = null;
+    st.legLen = null;
+    st.smoothY = null;
+    st.smoothX = null;
+    st.calibStart = 0;
+    st.calibSamples = [];
+    st.calibrating = false;
+    st.airborne = false;
+    st.overFrames = 0;
+    st.underFrames = 0;
+    st.bandSince = 0;
+    st.lowerSince = 0;
+    st.lastSeenAt = 0;
   }
 
-  document.getElementById("openCamBtn").addEventListener("click", startCamera);
-  document.getElementById("flipBtn").addEventListener("click", () => {
-    facingMode = facingMode === "user" ? "environment" : "user";
-    startCamera();
-  });
+  // --- Countdown (3, 2, 1, GO!) ---
+  let countdownActive = false;
+  let cdTimeoutId = null;
+  let cdHideId = null;
+  let cdLabel = "";
 
-  // Real-time frame difference detector on upper-center ROI
-  const canvas = document.createElement("canvas");
-  canvas.width = 64; canvas.height = 48;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  let prev = null;
-  let lastJumpTs = 0;
-  let armed = true;
-
-  function startMotionLoop() {
-    if (rafId) cancelAnimationFrame(rafId);
-    const loop = (now) => {
-      if (video.readyState >= 2) {
-        ctx.drawImage(video, 0, 0, 64, 48);
-        const img = ctx.getImageData(12, 8, 40, 22).data;
-        if (prev) {
-          let sum = 0;
-          for (let p = 0; p < img.length; p += 4) {
-            const g1 = img[p] * 0.299 + img[p + 1] * 0.587 + img[p + 2] * 0.114;
-            const g0 = prev[p] * 0.299 + prev[p + 1] * 0.587 + prev[p + 2] * 0.114;
-            sum += Math.abs(g1 - g0);
-          }
-          const diff = sum / (img.length / 4);
-          const th = threshMap[Number(sensInput.value)] || 18;
-          if (running) {
-            if (diff > th && armed && (now - lastJumpTs > 260)) {
-              armed = false;
-              lastJumpTs = now;
-              count += 1;
-              beep(880, 0.04);
-              roi.classList.add("hit");
-              setTimeout(() => roi.classList.remove("hit"), 120);
-              render();
-            } else if (diff < th * 0.65) {
-              armed = true;
-            }
-          }
-        }
-        prev = img;
+  function showCountdown(label, isGo) {
+    cdLabel = label;
+    countdownEl.classList.remove("hide");
+    countdownEl.classList.toggle("go", !!isGo);
+    countdownEl.innerHTML = "";
+    const span = document.createElement("span");
+    span.textContent = label;
+    countdownEl.appendChild(span);
+    updateStatus();
+  }
+  function hideCountdown() {
+    countdownEl.classList.add("hide");
+    countdownEl.innerHTML = "";
+    cdLabel = "";
+  }
+  function cancelCountdown() {
+    if (cdTimeoutId) { clearTimeout(cdTimeoutId); cdTimeoutId = null; }
+    if (cdHideId) { clearTimeout(cdHideId); cdHideId = null; }
+    const wasActive = countdownActive;
+    countdownActive = false;
+    if (wasActive || cdLabel !== "") {
+      hideCountdown();
+      render();
+      updateStatus();
+    }
+  }
+  function startCountdown() {
+    if (cdTimeoutId) { clearTimeout(cdTimeoutId); cdTimeoutId = null; }
+    if (cdHideId) { clearTimeout(cdHideId); cdHideId = null; }
+    ensureAudio();               // unlock/resume inside user gesture
+    countdownActive = true;
+    running = false;
+    finished = false;
+    resetTracking();             // fresh baseline calibration during 3-2-1
+    showCountdown("3", false);
+    playTick();
+    const seq = ["2", "1", "GO"];
+    let idx = 0;
+    const step = () => {
+      cdTimeoutId = null;
+      if (!countdownActive) return;
+      const next = seq[idx++];
+      if (next === "GO") {
+        countdownActive = false;
+        showCountdown("시작!", true);
+        playBell(0.45);
+        beginTimer();
+        cdHideId = setTimeout(() => {
+          cdHideId = null;
+          if (!countdownActive) hideCountdown();
+        }, 800);
+        render();
+        updateStatus();
+      } else {
+        showCountdown(next, false);
+        playTick();
+        cdTimeoutId = setTimeout(step, 1000);
       }
-      rafId = requestAnimationFrame(loop);
     };
-    rafId = requestAnimationFrame(loop);
+    cdTimeoutId = setTimeout(step, 1000);
+    render();
+    updateStatus();
+  }
+
+  // --- Timer ---
+  function beginTimer() {
+    if (presetSec > 0 && elapsedSec >= presetSec) elapsedSec = 0;
+    running = true;
+    finished = false;
+    st.lastCountAt = 0;
+    if (tickId) clearInterval(tickId);
+    tickId = setInterval(() => {
+      elapsedSec += 0.2;
+      if (presetSec > 0 && elapsedSec >= presetSec) {
+        elapsedSec = presetSec;
+        running = false;
+        finished = true;
+        clearInterval(tickId);
+        tickId = null;
+        playBell(0.55);
+        render();
+        updateStatus();
+        return;
+      }
+      render();
+    }, 200);
+    render();
+    updateStatus();
+  }
+  function stopTimer() {
+    running = false;
+    if (tickId) { clearInterval(tickId); tickId = null; }
+    render();
+    updateStatus();
   }
 
   function fmt(sec) {
@@ -383,49 +605,550 @@
     }
     const rpm = elapsedSec > 0 ? Math.round((count / elapsedSec) * 60) : 0;
     rpmDisplay.textContent = `${rpm} 회/분`;
-    toggleBtn.textContent = running ? "일시정지" : "시작";
+    toggleBtn.textContent = countdownActive ? "취소" : (running ? "일시정지" : "시작");
   }
 
-  function stopTimer() {
-    running = false;
-    if (tickId) { clearInterval(tickId); tickId = null; }
-    statusPill.textContent = "정지";
-    render();
+  function flashHit() {
+    countBox.classList.add("hit");
+    setTimeout(() => countBox.classList.remove("hit"), 170);
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
   }
 
-  function startTimer() {
-    if (presetSec > 0 && elapsedSec >= presetSec) elapsedSec = 0;
-    running = true;
-    statusPill.textContent = "측정 중";
-    tickId = setInterval(() => {
-      elapsedSec += 0.2;
-      if (presetSec > 0 && elapsedSec >= presetSec) {
-        elapsedSec = presetSec;
-        stopTimer();
-        beep(1040, 0.25);
-        statusPill.textContent = "종료!";
-        return;
-      }
+  // --- Camera ---
+  async function startCamera() {
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      camError = false;
+      video.srcObject = stream;
+      video.classList.toggle("mirror", facingMode === "user");
+      camMsg.classList.add("hide");
+      lastVideoTime = -1;
+      resetTracking();
+      resetFallbackMotion();
+      ensureLoop();
       render();
-    }, 200);
-    render();
+      updateStatus();
+    } catch (e) {
+      camError = true;
+      camMsg.classList.remove("hide");
+      updateStatus();
+    }
+  }
+
+  openCamBtn.addEventListener("click", () => { ensureAudio(); startCamera(); });
+  flipBtn.addEventListener("click", () => {
+    ensureAudio();
+    facingMode = facingMode === "user" ? "environment" : "user";
+    startCamera();
+  });
+
+  // --- Mode UI ---
+  function updateModeNote() {
+    if (source === "fallback") {
+      modeNote.classList.remove("hide");
+      modeNoteText.textContent = "⚠ " + (fallbackReason || "AI 다리 감지를 사용할 수 없어요.") + " 단순 움직임 모드로 동작 중이에요.";
+      roi.style.display = "block";
+    } else {
+      modeNote.classList.add("hide");
+      roi.style.display = "none";
+    }
+  }
+
+  function clearOverlay() {
+    try {
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+      octx.clearRect(0, 0, overlay.width, overlay.height);
+    } catch (_) {}
+  }
+
+  function enableFallback(reason) {
+    if (source === "fallback") return;
+    fallbackReason = reason || "";
+    source = "fallback";
+    landmarker = null;
+    resetFallbackMotion();
+    clearOverlay();
+    updateModeNote();
+    updateStatus();
+  }
+
+  function poseOptions(delegate) {
+    return {
+      baseOptions: { modelAssetPath: POSE_MODEL, delegate: delegate },
+      runningMode: "VIDEO",
+      numPoses: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    };
+  }
+
+  async function loadModel() {
+    if (loadingModel) return;
+    loadingModel = true;
+    source = "loading";
+    landmarker = null;
+    updateModeNote();
+    updateStatus();
+    try {
+      const vision = await import(VISION_BUNDLE);
+      if (!vision || !vision.PoseLandmarker || !vision.FilesetResolver) {
+        throw new Error("vision bundle exports missing");
+      }
+      if (!filesetRef) {
+        filesetRef = await vision.FilesetResolver.forVisionTasks(VISION_WASM);
+      }
+      let lmkr;
+      try {
+        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("GPU"));
+        canTryCpu = true;
+      } catch (gpuErr) {
+        console.warn("GPU delegate 실패, CPU로 시도:", gpuErr);
+        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("CPU"));
+        canTryCpu = false;
+      }
+      landmarker = lmkr;
+      source = "ai";
+      resetTracking();
+      lastVideoTime = -1;
+      lastVideoTs = 0;
+      poseErrorCount = 0;
+      clearOverlay();
+      updateModeNote();
+    } catch (err) {
+      console.warn("MediaPipe Pose 로딩 실패:", err);
+      enableFallback("AI 다리 감지를 불러오지 못했어요.");
+    } finally {
+      loadingModel = false;
+      updateStatus();
+    }
+  }
+
+  async function switchToCpu() {
+    if (rebuilding) return;
+    rebuilding = true;
+    try {
+      const vision = await import(VISION_BUNDLE);
+      if (!filesetRef) filesetRef = await vision.FilesetResolver.forVisionTasks(VISION_WASM);
+      const lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("CPU"));
+      landmarker = lmkr;
+      source = "ai";
+      poseErrorCount = 0;
+      lastVideoTime = -1;
+      lastVideoTs = 0;
+      resetTracking();
+    } catch (err) {
+      console.warn("CPU delegate 재시도 실패:", err);
+      enableFallback("AI 다리 추적을 시작하지 못했어요.");
+    } finally {
+      rebuilding = false;
+    }
+  }
+
+  retryAiBtn.addEventListener("click", () => {
+    ensureAudio();
+    if (source === "loading") return;
+    filesetRef = null;
+    loadModel();
+  });
+
+  // --- Fallback simple motion detector (lower-body ROI) ---
+  const scratch = document.createElement("canvas");
+  scratch.width = 64;
+  scratch.height = 48;
+  const sctx = scratch.getContext("2d", { willReadFrequently: true });
+  let prevFrame = null;
+  let fallbackArmed = true;
+  let lastFallbackCountAt = 0;
+
+  function resetFallbackMotion() {
+    prevFrame = null;
+    fallbackArmed = true;
+    lastFallbackCountAt = 0;
+  }
+
+  function runFallbackFrame(now) {
+    if (video.readyState < 2 || !video.videoWidth) return;
+    sctx.drawImage(video, 0, 0, 64, 48);
+    const img = sctx.getImageData(16, 20, 32, 25).data;   // lower-center ROI
+    if (prevFrame) {
+      let sum = 0;
+      for (let p = 0; p < img.length; p += 4) {
+        const g1 = img[p] * 0.299 + img[p + 1] * 0.587 + img[p + 2] * 0.114;
+        const g0 = prevFrame[p] * 0.299 + prevFrame[p + 1] * 0.587 + prevFrame[p + 2] * 0.114;
+        sum += Math.abs(g1 - g0);
+      }
+      const diff = sum / (img.length / 4);
+      const th = fallbackThreshMap[Number(sensInput.value)] || 18;
+      if (running && !countdownActive) {
+        if (diff > th && fallbackArmed && (now - lastFallbackCountAt > 260)) {
+          fallbackArmed = false;
+          lastFallbackCountAt = now;
+          count += 1;
+          beep(880, 0.04);
+          flashHit();
+          roi.classList.add("hit");
+          setTimeout(() => roi.classList.remove("hit"), 120);
+          render();
+        } else if (diff < th * 0.65) {
+          fallbackArmed = true;
+        }
+      }
+    }
+    prevFrame = img;
+    updateStatus(now);
+  }
+
+  // --- Pose processing: baseline, rise ratio, airborne/landed state machine ---
+  function processPose(lm, nowMs, vw, vh) {
+    const AR = vw / vh;
+    const isVis = (i) => {
+      const p = lm && lm[i];
+      if (!p) return false;
+      const v = (p.visibility === undefined) ? 1 : p.visibility;
+      return v > 0.45 && p.x >= -0.03 && p.x <= 1.03 && p.y >= -0.05 && p.y <= 1.05;
+    };
+
+    const ankleIds = [27, 28].filter(isVis);
+
+    if (ankleIds.length === 0) {
+      if (st.airborne) { st.airborne = false; st.overFrames = 0; st.underFrames = 0; }
+      if (st.lastSeenAt && nowMs - st.lastSeenAt > 1800) {
+        // long absence: recalibrate when the person comes back
+        if (st.baseY !== null || st.smoothY !== null) {
+          st.baseY = null; st.baseX = null; st.legLen = null;
+          st.smoothY = null; st.smoothX = null;
+          st.calibSamples = []; st.calibStart = 0; st.calibrating = false;
+          st.bandSince = 0; st.lowerSince = 0;
+        }
+      }
+      drawSkeleton(lm, st.airborne);
+      updateStatus(nowMs);
+      return;
+    }
+
+    st.lastSeenAt = nowMs;
+
+    let ax = 0, ay = 0;
+    for (const i of ankleIds) { ax += lm[i].x * AR; ay += lm[i].y; }
+    ax /= ankleIds.length;
+    ay /= ankleIds.length;
+
+    if (st.smoothY === null) { st.smoothY = ay; st.smoothX = ax; }
+    else {
+      const a = 0.5;
+      st.smoothY += (ay - st.smoothY) * a;
+      st.smoothX += (ax - st.smoothX) * a;
+    }
+    const sy = st.smoothY;
+    const sx = st.smoothX;
+
+    // Leg length (hip midpoint -> ankle midpoint) in height-normalized units
+    const hipIds = [23, 24].filter(isVis);
+    let rawLeg = null;
+    if (hipIds.length) {
+      let hx = 0, hy = 0;
+      for (const i of hipIds) { hx += lm[i].x * AR; hy += lm[i].y; }
+      hx /= hipIds.length; hy /= hipIds.length;
+      const d = Math.hypot(sx - hx, sy - hy);
+      if (d > 0.08 && d < 0.9) rawLeg = d;
+    }
+    if (st.legLen === null) {
+      st.legLen = rawLeg || 0.4;
+    } else if (rawLeg !== null && !st.airborne) {
+      st.legLen += (rawLeg - st.legLen) * 0.05;
+    }
+    st.legLen = Math.min(0.85, Math.max(0.12, st.legLen));
+
+    const upThresh = jumpThreshMap[Number(sensInput.value)] || 0.07;
+    const landThresh = upThresh * 0.35;
+
+    // --- Calibration: short baseline capture on first detection ---
+    if (st.baseY === null) {
+      if (!st.calibStart) st.calibStart = nowMs;
+      st.calibSamples.push(sy);
+      let mean = 0;
+      for (let k = 0; k < st.calibSamples.length; k++) mean += st.calibSamples[k];
+      mean /= st.calibSamples.length;
+      st.baseY = mean;
+      st.baseX = sx;
+      st.calibrating = st.calibSamples.length < 24 && (nowMs - st.calibStart) < 1000;
+      if (!st.calibrating) st.calibSamples = [];
+      drawSkeleton(lm, false);
+      updateStatus(nowMs);
+      return;
+    }
+
+    const rise = st.baseY - sy;                 // positive = ankle higher than baseline
+    const riseRatio = rise / st.legLen;
+
+    if (st.airborne) {
+      if (riseRatio <= landThresh) {
+        st.underFrames += 1;
+        if (st.underFrames >= 2) {
+          st.airborne = false;
+          st.underFrames = 0;
+          st.overFrames = 0;
+          st.bandSince = 0;
+          // re-anchor baseline gently to the landing height
+          st.baseY += (sy - st.baseY) * 0.5;
+          st.baseX += (sx - st.baseX) * 0.5;
+          if (running && !countdownActive && (nowMs - st.lastCountAt) >= 250) {
+            st.lastCountAt = nowMs;
+            count += 1;
+            beep(880, 0.045);
+            flashHit();
+            render();
+          }
+        }
+      } else {
+        st.underFrames = 0;
+      }
+    } else {
+      if (riseRatio > upThresh) {
+        st.overFrames += 1;
+        st.bandSince = 0;
+        if (st.overFrames >= 2) {
+          st.airborne = true;
+          st.overFrames = 0;
+          st.underFrames = 0;
+        }
+      } else {
+        st.overFrames = 0;
+        if (riseRatio < -0.2) {
+          // ankle far lower than baseline: person moved closer / lowered -> follow after 250ms
+          if (!st.lowerSince) st.lowerSince = nowMs;
+          if (nowMs - st.lowerSince > 250) {
+            st.baseY += (sy - st.baseY) * 0.2;
+            st.baseX += (sx - st.baseX) * 0.1;
+          }
+        } else {
+          st.lowerSince = 0;
+        }
+        if (riseRatio > 0.45 * upThresh) {
+          // hovering below trigger for long = slow drift (stepping back), not a jump
+          if (!st.bandSince) st.bandSince = nowMs;
+          if (nowMs - st.bandSince > 600) {
+            st.baseY += (sy - st.baseY) * 0.08;
+            st.baseX += (sx - st.baseX) * 0.04;
+          }
+        } else {
+          st.bandSince = 0;
+          const a = riseRatio < 0 ? 0.08 : 0.04;
+          st.baseY += (sy - st.baseY) * a;
+          st.baseX += (sx - st.baseX) * 0.02;
+        }
+      }
+    }
+
+    drawSkeleton(lm, st.airborne);
+    updateStatus(nowMs);
+  }
+
+  // --- Skeleton overlay drawing (hips -> knees -> ankles -> feet) ---
+  function drawSkeleton(lm, airborne) {
+    const cw = overlay.clientWidth;
+    const ch = overlay.clientHeight;
+    if (!cw || !ch) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.round(cw * dpr);
+    const H = Math.round(ch * dpr);
+    if (overlay.width !== W || overlay.height !== H) {
+      overlay.width = W;
+      overlay.height = H;
+    }
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    octx.clearRect(0, 0, cw, ch);
+    if (!lm) return;
+
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const scale = Math.max(cw / vw, ch / vh);
+    const dw = vw * scale;
+    const dh = vh * scale;
+    const ox = (cw - dw) / 2;
+    const oy = (ch - dh) / 2;
+    const mirror = facingMode === "user";
+    const toX = (x) => {
+      const px = ox + x * dw;
+      return mirror ? cw - px : px;
+    };
+    const toY = (y) => oy + y * dh;
+    const ok = (i) => {
+      const p = lm[i];
+      if (!p) return false;
+      const v = (p.visibility === undefined) ? 1 : p.visibility;
+      return v > 0.4;
+    };
+
+    const legColor = airborne ? "#facc15" : "#a3e635";
+    const jointColor = "#fde047";
+
+    // floor reference line
+    if (st.baseY !== null) {
+      octx.save();
+      octx.strokeStyle = "rgba(163, 230, 53, 0.4)";
+      octx.lineWidth = 1.5;
+      octx.setLineDash([6, 6]);
+      octx.beginPath();
+      octx.moveTo(0, toY(st.baseY));
+      octx.lineTo(cw, toY(st.baseY));
+      octx.stroke();
+      octx.restore();
+    }
+
+    function seg(a, b, color, w) {
+      if (!ok(a) || !ok(b)) return;
+      octx.strokeStyle = color;
+      octx.lineWidth = w;
+      octx.lineCap = "round";
+      octx.beginPath();
+      octx.moveTo(toX(lm[a].x), toY(lm[a].y));
+      octx.lineTo(toX(lm[b].x), toY(lm[b].y));
+      octx.stroke();
+    }
+
+    // hips 23/24, knees 25/26, ankles 27/28, heels 29/30, toes 31/32
+    seg(23, 24, legColor, 5);
+    seg(23, 25, legColor, 5);
+    seg(25, 27, legColor, 5);
+    seg(24, 26, legColor, 5);
+    seg(26, 28, legColor, 5);
+    seg(27, 29, legColor, 3);
+    seg(29, 31, legColor, 3);
+    seg(28, 30, legColor, 3);
+    seg(30, 32, legColor, 3);
+
+    function dot(i, color, r) {
+      if (!ok(i)) return;
+      octx.fillStyle = color;
+      octx.strokeStyle = "rgba(0,0,0,0.6)";
+      octx.lineWidth = 2;
+      octx.beginPath();
+      octx.arc(toX(lm[i].x), toY(lm[i].y), r, 0, Math.PI * 2);
+      octx.fill();
+      octx.stroke();
+    }
+    dot(23, jointColor, 5);
+    dot(24, jointColor, 5);
+    dot(25, jointColor, 6);
+    dot(26, jointColor, 6);
+    dot(27, legColor, 8);
+    dot(28, legColor, 8);
+    dot(29, jointColor, 4);
+    dot(30, jointColor, 4);
+    dot(31, jointColor, 4);
+    dot(32, jointColor, 4);
+  }
+
+  // --- Status pill ---
+  function updateStatus(now) {
+    if (now === undefined) now = performance.now();
+    let text;
+    if (camError) {
+      text = "권한 필요";
+    } else if (source === "loading") {
+      text = stream ? "AI 모델 불러오는 중…" : "대기";
+    } else if (source === "fallback") {
+      text = finished ? "종료!" : (countdownActive ? ("출발 준비 " + cdLabel) : (running ? "측정 중 · 단순" : (stream ? "단순 감지 준비" : "대기")));
+    } else {
+      if (!stream) text = "대기";
+      else if (countdownActive) text = "출발 준비 " + cdLabel;
+      else if (finished) text = "종료!";
+      else if (!st.lastSeenAt || now - st.lastSeenAt > 700) text = "발이 보이게 뒤로 물러나 주세요";
+      else if (st.calibrating) text = "발 위치 기준 잡는 중…";
+      else if (running) text = st.airborne ? "점프!" : "측정 중";
+      else text = "준비 완료";
+    }
+    if (statusPill.textContent !== text) statusPill.textContent = text;
+  }
+
+  // --- Main animation/detection loop ---
+  function ensureLoop() {
+    if (rafId) cancelAnimationFrame(rafId);
+    const loop = () => {
+      rafId = requestAnimationFrame(loop);
+      const now = performance.now();
+      if (!video.videoWidth || video.readyState < 2) return;
+
+      if (source === "ai" && landmarker) {
+        if (video.currentTime === lastVideoTime) return;
+        lastVideoTime = video.currentTime;
+        lastVideoTs = Math.max(now, lastVideoTs + 1);
+        let result = null;
+        try {
+          result = landmarker.detectForVideo(video, lastVideoTs);
+          poseErrorCount = 0;
+        } catch (err) {
+          poseErrorCount += 1;
+          if (poseErrorCount === 1) console.warn("detectForVideo 오류:", err);
+          if (poseErrorCount >= 10) {
+            poseErrorCount = 0;
+            if (canTryCpu) {
+              canTryCpu = false;
+              switchToCpu();
+            } else {
+              enableFallback("AI 다리 추적에 오류가 났어요.");
+            }
+          }
+          return;
+        }
+        const lm = result && result.landmarks && result.landmarks[0];
+        processPose(lm, now, video.videoWidth, video.videoHeight);
+      } else if (source === "fallback") {
+        runFallbackFrame(now);
+      }
+    };
+    rafId = requestAnimationFrame(loop);
+  }
+
+  // --- Controls ---
+  function requestStart() {
+    if (presetSec > 0 && elapsedSec >= presetSec) {
+      elapsedSec = 0;
+      finished = false;
+    }
+    if (elapsedSec === 0 || finished) {
+      // new measurement: 3-2-1-GO countdown
+      finished = false;
+      startCountdown();
+    } else {
+      // resume from pause: continue immediately
+      beginTimer();
+    }
   }
 
   document.querySelectorAll("#presets .chip").forEach(btn => {
     btn.addEventListener("click", () => {
+      ensureAudio();
+      cancelCountdown();
       stopTimer();
       document.querySelectorAll("#presets .chip").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       presetSec = Number(btn.dataset.sec);
       elapsedSec = 0;
       count = 0;
+      finished = false;
       render();
+      updateStatus();
     });
   });
 
   toggleBtn.addEventListener("click", () => {
+    ensureAudio();               // unlock AudioContext inside user gesture (iOS Safari)
+    if (countdownActive) {
+      cancelCountdown();
+      return;
+    }
     if (!stream) startCamera();
-    if (running) stopTimer(); else startTimer();
+    if (running) stopTimer(); else requestStart();
   });
 
   document.getElementById("minusBtn").addEventListener("click", () => {
@@ -434,14 +1157,46 @@
   });
 
   document.getElementById("resetBtn").addEventListener("click", () => {
+    cancelCountdown();
     stopTimer();
     elapsedSec = 0;
     count = 0;
-    statusPill.textContent = stream ? "카메라 준비" : "대기";
+    finished = false;
+    st.lastCountAt = 0;
     render();
+    updateStatus();
   });
 
+  // Debug hook (for verification / diagnostics)
+  window.__jumpCounter = {
+    state: function() {
+      return {
+        source: source,
+        ready: !!landmarker,
+        running: running,
+        finished: finished,
+        count: count,
+        elapsedSec: elapsedSec,
+        status: statusPill.textContent,
+        countdown: countdownActive,
+        cdLabel: cdLabel,
+        baseY: st.baseY,
+        legLen: st.legLen,
+        airborne: st.airborne,
+        calibrating: st.calibrating,
+        fallbackReason: fallbackReason
+      };
+    },
+    simulatePose: function(lm, nowMs) {
+      processPose(lm, nowMs === undefined ? performance.now() : nowMs, 640, 480);
+    }
+  };
+
   render();
+  updateModeNote();
+  updateStatus();
+  ensureLoop();
+  loadModel();
   startCamera();
 })();
 </script>
