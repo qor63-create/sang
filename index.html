@@ -56,9 +56,9 @@
   /* Detection guide box (fallback simple-motion mode only) */
   .roi {
     position: absolute;
-    left: 20%;
-    right: 20%;
-    top: 42%;
+    left: 15%;
+    right: 15%;
+    top: 25%;
     bottom: 8%;
     border: 2px dashed rgba(250, 204, 21, 0.55);
     border-radius: 16px;
@@ -314,6 +314,54 @@
     line-height: 1.4;
   }
   .mode-note.hide { display: none; }
+
+  /* v4 mini diagnostic bar (one line, just above the bottom controls) */
+  .diag-bar {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 58px;
+    padding: 4px 10px;
+    background: rgba(11, 13, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.5;
+    color: #e2e8f0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    z-index: 2;
+    font-variant-numeric: tabular-nums;
+  }
+  .mode-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mode-toggle {
+    flex: 1;
+    min-height: 40px;
+    border-radius: 10px;
+    border: 1px solid #2d3442;
+    background: #1c212b;
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .mode-toggle.simple {
+    background: #3a3210;
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .mode-hint {
+    font-size: 11px;
+    color: #94a3b8;
+    line-height: 1.3;
+  }
   .mode-note button {
     flex: none;
     min-height: 32px;
@@ -359,6 +407,8 @@
       <div class="pill" id="statusPill">대기</div>
     </div>
 
+    <div id="diagBar" class="diag-bar">v4 · 초기화 중…</div>
+
     <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
 
     <div id="camMsg" class="cam-msg">
@@ -388,6 +438,11 @@
       <span id="sensVal">7단계 · 2.5%</span>
     </div>
 
+    <div class="mode-row">
+      <button id="modeToggleBtn" class="mode-toggle" type="button">감지: AI다리 · 눌러서 전환</button>
+      <span id="modeHint" class="mode-hint">AI가 안 잡히면 한 번 눌러 단순 움직임으로</span>
+    </div>
+
     <div id="modeNote" class="mode-note hide">
       <span id="modeNoteText"></span>
       <button id="retryAiBtn" type="button">AI 다시 불러오기</button>
@@ -404,6 +459,14 @@
   const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
   const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
   const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+  const APP_VERSION = "v4";
+
+  // iOS Safari: @mediapipe/tasks-vision 0.10.14 GPU(WebGL) delegate often returns empty /
+  // broken landmarks, so default to CPU there. Non-iOS tries GPU first, then CPU.
+  const UA = navigator.userAgent || "";
+  const IS_IOS = /iP(hone|ad|od)/.test(UA) || (/Macintosh/.test(UA) && (navigator.maxTouchPoints || 0) > 1);
+  const IS_SAFARI = /Safari/.test(UA) && !/Chrome|Chromium|Android|CriOS|FxiOS|EdgiOS/.test(UA);
+  const PREFER_CPU = IS_IOS || IS_SAFARI;
 
   const video = document.getElementById("video");
   const overlay = document.getElementById("overlay");
@@ -430,6 +493,9 @@
   const lgMark = document.getElementById("lgMark");
   const lgVal = document.getElementById("lgVal");
   const lgTh = document.getElementById("lgTh");
+  const diagBar = document.getElementById("diagBar");
+  const modeToggleBtn = document.getElementById("modeToggleBtn");
+  const modeHint = document.getElementById("modeHint");
 
   let stream = null;
   let facingMode = "user";
@@ -563,6 +629,24 @@
   let lastVideoTime = -1;
   let lastVideoTs = 0;
   let poseErrorCount = 0;
+  let activeDelegate = "";     // "GPU" | "CPU"
+  let simpleForced = false;     // user manually switched to simple-motion mode
+  let lastPoseError = "";
+  let lastFallbackDiff = 0;
+  // fps meter (diagnostic bar)
+  let fpsWindowStart = 0;
+  let fpsFrames = 0;
+  let fpsValue = 0;
+  function tickFps(now) {
+    if (!fpsWindowStart) { fpsWindowStart = now; fpsFrames = 0; }
+    fpsFrames += 1;
+    const dt = now - fpsWindowStart;
+    if (dt >= 1000) {
+      fpsValue = Math.round((fpsFrames * 1000) / dt);
+      fpsWindowStart = now;
+      fpsFrames = 0;
+    }
+  }
 
   // --- Jump state machine (baseline + airborne/landed cycle) ---
   const st = {
@@ -575,6 +659,7 @@
     calibSamples: [],
     calibrating: false,
     airborne: false,
+    airborneSince: 0,     // timestamp when the current airborne state began
     overFrames: 0,
     underFrames: 0,
     bandSince: 0,
@@ -586,7 +671,9 @@
     upThresh: 0.025,
     footScreen: null,     // detected foot positions in video-normalized units
     litLeft: false,
-    litRight: false
+    litRight: false,
+    diagLmCount: 0,       // landmark count in the last frame (0 = no pose)
+    diagFootVis: -1       // best foot visibility in the last frame
   };
 
   function resetTracking() {
@@ -599,6 +686,7 @@
     st.calibSamples = [];
     st.calibrating = false;
     st.airborne = false;
+    st.airborneSince = 0;
     st.overFrames = 0;
     st.underFrames = 0;
     st.bandSince = 0;
@@ -609,6 +697,11 @@
     st.footScreen = null;
     st.litLeft = false;
     st.litRight = false;
+    st.diagLmCount = 0;
+    st.diagFootVis = -1;
+    fpsWindowStart = 0;
+    fpsFrames = 0;
+    fpsValue = 0;
     if (liftGauge) liftGauge.classList.add("hide");
   }
 
@@ -775,6 +868,16 @@
   });
 
   // --- Mode UI ---
+  function updateModeToggleUi() {
+    if (!modeToggleBtn) return;
+    const simple = source === "fallback";
+    const label = simple ? "감지: 단순움직임 · 눌러서 AI다리" : (source === "loading" ? "감지: AI다리 준비 중…" : "감지: AI다리 · 눌러서 단순");
+    if (modeToggleBtn.textContent !== label) modeToggleBtn.textContent = label;
+    modeToggleBtn.classList.toggle("simple", simple);
+    modeToggleBtn.title = simple ? "눌러서 AI 다리 감지로 전환" : "눌러서 단순 움직임 감지로 전환";
+    if (modeHint) modeHint.textContent = simple ? "단순 움직임 모드 동작 중" : (source === "loading" ? "AI 모델 불러오는 중…" : "AI가 안 잡히면 한 번 눌러 단순으로");
+  }
+
   function updateModeNote() {
     if (source === "fallback") {
       modeNote.classList.remove("hide");
@@ -784,6 +887,7 @@
       modeNote.classList.add("hide");
       roi.style.display = "none";
     }
+    updateModeToggleUi();
   }
 
   function clearOverlay() {
@@ -793,15 +897,18 @@
     } catch (_) {}
   }
 
-  function enableFallback(reason) {
-    if (source === "fallback") return;
+  function enableFallback(reason, keepModel) {
+    if (source === "fallback" && !keepModel) return;
     fallbackReason = reason || "";
     source = "fallback";
-    landmarker = null;
+    if (!keepModel) landmarker = null;
     resetFallbackMotion();
     st.footScreen = null;
     st.litLeft = false;
     st.litRight = false;
+    st.riseRatio = 0;
+    st.diagLmCount = 0;
+    st.diagFootVis = -1;
     clearOverlay();
     if (liftGauge) liftGauge.classList.add("hide");
     updateModeNote();
@@ -813,17 +920,19 @@
       baseOptions: { modelAssetPath: POSE_MODEL, delegate: delegate },
       runningMode: "VIDEO",
       numPoses: 1,
-      minPoseDetectionConfidence: 0.5,
-      minPosePresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5
+      minPoseDetectionConfidence: 0.35,
+      minPosePresenceConfidence: 0.35,
+      minTrackingConfidence: 0.35
     };
   }
 
   async function loadModel() {
     if (loadingModel) return;
     loadingModel = true;
+    simpleForced = false;
     source = "loading";
     landmarker = null;
+    lastPoseError = "";
     updateModeNote();
     updateStatus();
     try {
@@ -835,15 +944,25 @@
         filesetRef = await vision.FilesetResolver.forVisionTasks(VISION_WASM);
       }
       let lmkr;
+      const firstDelegate = PREFER_CPU ? "CPU" : "GPU";
       try {
-        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("GPU"));
-        canTryCpu = true;
-      } catch (gpuErr) {
-        console.warn("GPU delegate 실패, CPU로 시도:", gpuErr);
-        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("CPU"));
-        canTryCpu = false;
+        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions(firstDelegate));
+        activeDelegate = firstDelegate;
+        canTryCpu = (firstDelegate === "GPU");
+      } catch (firstErr) {
+        const secondDelegate = firstDelegate === "CPU" ? "GPU" : "CPU";
+        console.warn(firstDelegate + " delegate 실패, " + secondDelegate + "로 시도:", firstErr);
+        lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions(secondDelegate));
+        activeDelegate = secondDelegate;
+        canTryCpu = (secondDelegate === "GPU");
       }
       landmarker = lmkr;
+      if (simpleForced) {
+        // user manually switched to simple mode while the model was loading
+        source = "fallback";
+        updateModeNote();
+        return;
+      }
       source = "ai";
       resetTracking();
       lastVideoTime = -1;
@@ -868,8 +987,11 @@
       if (!filesetRef) filesetRef = await vision.FilesetResolver.forVisionTasks(VISION_WASM);
       const lmkr = await vision.PoseLandmarker.createFromOptions(filesetRef, poseOptions("CPU"));
       landmarker = lmkr;
+      activeDelegate = "CPU";
+      if (simpleForced) return;
       source = "ai";
       poseErrorCount = 0;
+      lastPoseError = "";
       lastVideoTime = -1;
       lastVideoTs = 0;
       resetTracking();
@@ -881,9 +1003,35 @@
     }
   }
 
+  function toggleMode() {
+    ensureAudio();
+    if (source === "fallback") {
+      // Switch back to AI leg detection (reuse model if it is still loaded)
+      simpleForced = false;
+      if (landmarker) {
+        source = "ai";
+        poseErrorCount = 0;
+        lastPoseError = "";
+        lastVideoTime = -1;
+        lastVideoTs = 0;
+        resetTracking();
+        updateModeNote();
+        updateStatus();
+      } else {
+        loadModel();
+      }
+    } else {
+      simpleForced = true;
+      enableFallback("수동으로 단순 움직임 모드로 전환했어요.", true);
+    }
+  }
+
+  if (modeToggleBtn) modeToggleBtn.addEventListener("click", toggleMode);
+
   retryAiBtn.addEventListener("click", () => {
     ensureAudio();
     if (source === "loading") return;
+    simpleForced = false;
     filesetRef = null;
     loadModel();
   });
@@ -905,8 +1053,10 @@
 
   function runFallbackFrame(now) {
     if (video.readyState < 2 || !video.videoWidth) return;
+    tickFps(now);
     sctx.drawImage(video, 0, 0, 64, 48);
-    const img = sctx.getImageData(16, 20, 32, 25).data;   // lower-center ROI
+    // Wide lower-body ROI: x 15%~85%, y 25%~92% of the frame (64x48 grid)
+    const img = sctx.getImageData(10, 12, 44, 32).data;
     if (prevFrame) {
       let sum = 0;
       for (let p = 0; p < img.length; p += 4) {
@@ -915,6 +1065,7 @@
         sum += Math.abs(g1 - g0);
       }
       const diff = sum / (img.length / 4);
+      lastFallbackDiff = diff;
       const th = fallbackThreshMap[Number(sensInput.value)] || 18;
       if (running && !countdownActive) {
         if (diff > th && fallbackArmed && (now - lastFallbackCountAt > 260)) {
@@ -933,18 +1084,44 @@
     }
     prevFrame = img;
     drawSkeleton(null, false, now);
+    updateGauge();
     updateStatus(now);
   }
 
   // --- Pose processing: baseline, rise ratio, airborne/landed state machine ---
-  const LOWER_VIS = 0.35;           // relaxed visibility cutoff for fast-moving legs
+  const LOWER_VIS = 0.25;           // relaxed visibility cutoff for fast-moving legs
   const UPPER_VIS = 0.45;
   const COUNT_COOLDOWN_MS = 180;    // min interval between counted jumps
   const SEEN_GRACE_MS = 1800;       // long absence -> recalibrate
   const AIRBORNE_GRACE_MS = 600;    // stay airborne through brief missed frames
+  const AIRBORNE_MAX_MS = 900;      // max time in airborne (a jump apex is 400~500ms); then force-release
+  const CALIB_MAX_FRAMES = 15;      // fast calibration: at most 15 frames
+  const CALIB_MAX_MS = 500;         // ... or 0.5s
+
+  function forceReleaseAirborne(sy, sx, nowMs) {
+    // Stuck-airborne guard: re-anchor the baseline to the current foot position so the
+    // counter can never freeze in the airborne state forever.
+    st.airborne = false;
+    st.airborneSince = 0;
+    st.overFrames = 0;
+    st.underFrames = 0;
+    st.bandSince = 0;
+    st.lowerSince = 0;
+    if (sy !== undefined && sy !== null) {
+      st.baseY = sy;
+      st.riseRatio = 0;
+    } else if (st.smoothY !== null) {
+      st.baseY = st.smoothY;
+      st.riseRatio = 0;
+    }
+    if (sx !== undefined && sx !== null) st.baseX = sx;
+    else if (st.smoothX !== null) st.baseX = st.smoothX;
+  }
 
   function processPose(lm, nowMs, vw, vh) {
+    tickFps(nowMs);
     const AR = vw / vh;
+    st.diagLmCount = lm ? lm.length : 0;
     const isVis = (i, cut) => {
       const p = lm && lm[i];
       if (!p) return false;
@@ -974,13 +1151,16 @@
     }
     const lf = pickFoot(LEFT_FOOT);
     const rf = pickFoot(RIGHT_FOOT);
+    const footVisRaw = lm ? Math.max(visOf(27), visOf(28), visOf(29), visOf(30), visOf(31), visOf(32)) : -1;
 
     if (lf === null && rf === null) {
+      st.diagFootVis = lm ? footVisRaw : -1;
       // Feet not seen this frame (motion blur / out of frame). Keep the airborne state
       // for a short grace so a missed frame at the top of a fast jump does not swallow it.
-      if (st.airborne && st.lastSeenAt && nowMs - st.lastSeenAt > AIRBORNE_GRACE_MS) {
-        st.airborne = false;
-        st.overFrames = 0;
+      if (st.airborne) {
+        const tooLong = st.airborneSince && (nowMs - st.airborneSince) > AIRBORNE_MAX_MS;
+        const lost = st.lastSeenAt && (nowMs - st.lastSeenAt) > AIRBORNE_GRACE_MS;
+        if (tooLong || lost) forceReleaseAirborne(null, null, nowMs);
       }
       if (st.lastSeenAt && nowMs - st.lastSeenAt > SEEN_GRACE_MS) {
         // long absence: recalibrate when the person comes back
@@ -989,7 +1169,7 @@
           st.smoothY = null; st.smoothX = null;
           st.calibSamples = []; st.calibStart = 0; st.calibrating = false;
           st.bandSince = 0; st.lowerSince = 0;
-          st.airborne = false; st.riseRatio = 0;
+          st.airborne = false; st.airborneSince = 0; st.riseRatio = 0;
         }
       }
       if (st.lastSeenAt && nowMs - st.lastSeenAt > 200) st.riseRatio = 0;
@@ -1001,6 +1181,7 @@
       updateStatus(nowMs);
       return;
     }
+    st.diagFootVis = Math.max(lf !== null ? visOf(lf) : -1, rf !== null ? visOf(rf) : -1);
 
     st.lastSeenAt = nowMs;
 
@@ -1041,16 +1222,23 @@
     const landThresh = Math.max(upThresh * 0.45, 0.004);
     st.upThresh = upThresh;
 
-    // --- Calibration: short baseline capture on first detection (~0.8s) ---
+    // --- Calibration: fast baseline capture (max 15 frames / 0.5s) ---
+    // Baseline = lowest foot position seen (max y ~ 80th percentile), so even if the
+    // student is already jumping while calibration runs, the floor reference does not
+    // get lifted up into mid-air.
     if (st.baseY === null || st.calibrating) {
       if (!st.calibStart) st.calibStart = nowMs;
       st.calibSamples.push(sy);
-      let mean = 0;
-      for (let k = 0; k < st.calibSamples.length; k++) mean += st.calibSamples[k];
-      mean /= st.calibSamples.length;
-      st.baseY = mean;
+      const sorted = st.calibSamples.slice().sort((a, b) => a - b);
+      const pIdx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.8));
+      st.baseY = sorted[pIdx];
       st.baseX = sx;
-      const calibDone = st.calibSamples.length >= 24 || (nowMs - st.calibStart) >= 1000;
+      st.airborne = false;
+      st.airborneSince = 0;
+      st.lowerSince = 0;
+      st.bandSince = 0;
+      st.riseRatio = 0;
+      const calibDone = st.calibSamples.length >= CALIB_MAX_FRAMES || (nowMs - st.calibStart) >= CALIB_MAX_MS;
       if (calibDone) {
         st.calibrating = false;
         st.calibSamples = [];
@@ -1075,6 +1263,7 @@
       if (riseRatio <= landThresh) {
         // Landed: 1 frame is enough (a short 100ms air time may only give one landing frame)
         st.airborne = false;
+        st.airborneSince = 0;
         st.underFrames = 0;
         st.overFrames = 0;
         st.bandSince = 0;
@@ -1090,12 +1279,18 @@
           flashHit();
           render();
         }
+      } else if (st.airborneSince && (nowMs - st.airborneSince) > AIRBORNE_MAX_MS) {
+        // Stuck above the trigger line for > 900ms (calibration slightly low / stepped
+        // back / camera moved): re-anchor the baseline to where the feet are now and
+        // release airborne WITHOUT counting. Next real jump works normally.
+        forceReleaseAirborne(sy, sx, nowMs);
       } else {
         st.underFrames = 0;
       }
     } else if (riseRatio > upThresh) {
       // 1 frame above the line = airborne (jump-rope apex can last a single frame)
       st.airborne = true;
+      st.airborneSince = nowMs;
       st.overFrames = 0;
       st.underFrames = 0;
       st.bandSince = 0;
@@ -1349,6 +1544,32 @@
     dot(32, jointColor, 4);
   }
 
+  // --- v4 mini diagnostic bar text ---
+  function buildDiagText(now) {
+    let modeTxt;
+    if (source === "loading") modeTxt = "AI로딩";
+    else if (source === "fallback") modeTxt = "단순";
+    else modeTxt = "AI(" + (activeDelegate || "?") + ")";
+    const parts = [APP_VERSION, modeTxt, fpsValue + "fps"];
+    const th = jumpThreshMap[getSens()] || 0.025;
+    if (source === "fallback") {
+      const fbTh = fallbackThreshMap[getSens()] || 18;
+      parts.push("차이:" + lastFallbackDiff.toFixed(1) + "/기준:" + fbTh);
+    } else {
+      const lmN = st.diagLmCount || 0;
+      if (!lmN) parts.push("발:없음(lm=0)");
+      else if (st.diagFootVis > LOWER_VIS) parts.push("발:OK(" + st.diagFootVis.toFixed(2) + ")");
+      else parts.push("발:없음(lm=" + lmN + ",v=" + Math.max(0, st.diagFootVis).toFixed(2) + ")");
+      if (st.baseY === null || st.calibrating) {
+        parts.push("상승:--/기준:" + (th * 100).toFixed(1) + "%");
+      } else {
+        parts.push("상승:" + ((st.riseRatio || 0) * 100).toFixed(1) + "%/기준:" + (st.upThresh * 100).toFixed(1) + "%");
+      }
+      if (poseErrorCount > 0 && lastPoseError) parts.push("오류" + poseErrorCount + ":" + lastPoseError);
+    }
+    return parts.join(" · ");
+  }
+
   // --- Status pill ---
   function updateStatus(now) {
     if (now === undefined) now = performance.now();
@@ -1369,6 +1590,9 @@
       else text = "준비 완료";
     }
     if (statusPill.textContent !== text) statusPill.textContent = text;
+    const diag = buildDiagText(now);
+    if (diagBar && diagBar.textContent !== diag) diagBar.textContent = diag;
+    updateModeToggleUi();
   }
 
   // --- Main animation/detection loop ---
@@ -1389,7 +1613,9 @@
           poseErrorCount = 0;
         } catch (err) {
           poseErrorCount += 1;
+          lastPoseError = String((err && err.message) || err || "").slice(0, 36);
           if (poseErrorCount === 1) console.warn("detectForVideo 오류:", err);
+          updateStatus(now);
           if (poseErrorCount >= 10) {
             poseErrorCount = 0;
             if (canTryCpu) {
@@ -1401,6 +1627,7 @@
           }
           return;
         }
+        lastPoseError = "";
         const lm = result && result.landmarks && result.landmarks[0];
         processPose(lm, now, video.videoWidth, video.videoHeight);
       } else if (source === "fallback") {
@@ -1502,12 +1729,26 @@
         gaugeThreshText: lgTh.textContent,
         gaugeMarkBottom: lgMark.style.bottom,
         sensValText: sensVal.textContent,
-        flashActive: !!(st.jumpFlashAt && performance.now() - st.jumpFlashAt < 280)
+        flashActive: !!(st.jumpFlashAt && performance.now() - st.jumpFlashAt < 280),
+        version: APP_VERSION,
+        delegate: activeDelegate,
+        preferredCpu: PREFER_CPU,
+        isIOS: IS_IOS,
+        isSafari: IS_SAFARI,
+        simpleForced: simpleForced,
+        airborneSince: st.airborneSince,
+        diagText: diagBar ? diagBar.textContent : "",
+        diag: buildDiagText(performance.now()),
+        modeToggleText: modeToggleBtn ? modeToggleBtn.textContent : "",
+        poseErrorCount: poseErrorCount,
+        lastPoseError: lastPoseError,
+        fps: fpsValue
       };
     },
     simulatePose: function(lm, nowMs) {
       processPose(lm, nowMs === undefined ? performance.now() : nowMs, 640, 480);
     },
+    toggleMode: function() { toggleMode(); },
     setSens: function(v) { setSens(v); },
     setRunning: function(v) { running = !!v; if (running) finished = false; render(); updateStatus(); },
     setSource: function(s) { source = s; updateModeNote(); updateStatus(); },
