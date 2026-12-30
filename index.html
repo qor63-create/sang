@@ -463,7 +463,7 @@
       <div class="pill" id="statusPill">대기</div>
     </div>
 
-    <div id="diagBar" class="diag-bar">v5 · 초기화 중…</div>
+    <div id="diagBar" class="diag-bar">v6 · 초기화 중…</div>
 
     <button id="flipBtn" class="cam-flip" type="button">카메라 전환</button>
 
@@ -524,7 +524,7 @@
   const VISION_BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/vision_bundle.mjs";
   const VISION_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + VISION_VERSION + "/wasm";
   const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-  const APP_VERSION = "v5";
+  const APP_VERSION = "v6";
 
   // iOS Safari: @mediapipe/tasks-vision 0.10.14 GPU(WebGL) delegate often returns empty /
   // broken landmarks, so default to CPU there. Non-iOS tries GPU first, then CPU.
@@ -548,10 +548,14 @@
   const MIC_AFTER_GO_MS = 200;       // ignore mic for 200ms after GO!
   const MIC_COUNTDOWN_MS = 3000;     // 3-2-1 countdown length
   const MIC_ONSET_FRAC = 0.25;       // energy must jump by >= 25% of threshold vs previous frame
-  const MIC_GAUGE_MAX = 0.4;         // full scale of the sound meter (sqrt scale)
+  const MIC_PEAK_WEIGHT = 0.5;       // level = max(rms, peak * 0.5): short 1-5ms slaps register even when RMS is tiny
+  const MIC_GAUGE_MAX = 0.25;        // full scale of the sound meter (sqrt scale)
   let micStream = null;
   let micSource = null;
   let micAnalyser = null;
+  let micSilentGain = null;          // gain 0 -> destination: pulls the render thread on iOS Safari, no feedback
+  let micLastRms = 0;
+  let micLastPeak = 0;
   let micBuf = null;
   let micByteBuf = null;
   let micStartPromise = null;
@@ -634,14 +638,29 @@
 
   // --- Audio ---
   let audioCtx = null;
+  // iOS Safari unlock pattern: play a 1-frame silent buffer right after creating/resuming the
+  // context so the audio render thread actually starts pulling the graph.
+  function playSilentUnlock(ctx) {
+    if (!ctx) return;
+    try {
+      const b = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+      const s = ctx.createBufferSource();
+      s.buffer = b;
+      s.connect(ctx.destination);
+      s.start(0);
+    } catch (_) {}
+  }
   function ensureAudio() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     if (!audioCtx) {
       try { audioCtx = new AC(); } catch (_) { return null; }
+      playSilentUnlock(audioCtx);
     }
-    if (audioCtx.state === "suspended") {
+    // iOS Safari may report "suspended" or "interrupted" (after a call / permission prompt)
+    if (audioCtx.state !== "running") {
       try { audioCtx.resume(); } catch (_) {}
+      try { if (audioCtx.state !== "running") playSilentUnlock(audioCtx); } catch (_) {}
     }
     return audioCtx;
   }
@@ -1201,12 +1220,17 @@
   // --- Microphone input (착지·줄 소리) ---
   function stopMic() {
     try { if (micSource) micSource.disconnect(); } catch (_) {}
+    try { if (micAnalyser) micAnalyser.disconnect(); } catch (_) {}
+    try { if (micSilentGain) micSilentGain.disconnect(); } catch (_) {}
     if (micStream) { try { micStream.getTracks().forEach(t => t.stop()); } catch (_) {} }
     micStream = null;
     micSource = null;
     micAnalyser = null;
+    micSilentGain = null;
     micBuf = null;
     micByteBuf = null;
+    micLastRms = 0;
+    micLastPeak = 0;
     micReady = false;
     micError = "";
     micStarting = false;
@@ -1256,7 +1280,9 @@
           try { s.getTracks().forEach(t => t.stop()); } catch (_) {}
           throw new Error("Web Audio 미지원");
         }
+        try { if (ctx.state !== "running") ctx.resume(); } catch (_) {}
         try { if (ctx.state === "suspended") await ctx.resume(); } catch (_) {}
+        playSilentUnlock(ctx);
         micStream = s;
         micSource = ctx.createMediaStreamSource(s);
         micAnalyser = ctx.createAnalyser();
@@ -1264,7 +1290,17 @@
         micAnalyser.smoothingTimeConstant = 0;
         micBuf = new Float32Array(micAnalyser.fftSize);
         micByteBuf = new Uint8Array(micAnalyser.fftSize);
-        micSource.connect(micAnalyser);   // analyser only — never to speakers (no feedback)
+        // iOS Safari bug: an AnalyserNode that is not connected (directly or via a gain) to
+        // ctx.destination is never pulled by the audio render thread, so getFloatTimeDomainData()
+        // returns all zeros forever. Route it through a gain of 0 -> destination: the graph is
+        // rendered (mic comes alive) while nothing is played back to the speaker (no feedback).
+        micSilentGain = ctx.createGain();
+        micSilentGain.gain.value = 0;
+        micSource.connect(micAnalyser);
+        micAnalyser.connect(micSilentGain);
+        micSilentGain.connect(ctx.destination);
+        micLastRms = 0;
+        micLastPeak = 0;
         micReady = true;
         micStarting = false;
         micNoiseFloor = 0.01;
@@ -1288,6 +1324,7 @@
         micStream = null;
         micSource = null;
         micAnalyser = null;
+        micSilentGain = null;
         updateModeNote();
         updateStatus();
         return false;
@@ -1472,7 +1509,7 @@
     if (!muted) {
       if (rms < th * 0.7) micArmed = true;
       if (micOver && micArmed) {
-        const onsetNeed = Math.max(th * MIC_ONSET_FRAC, 0.006);
+        const onsetNeed = Math.max(th * MIC_ONSET_FRAC, 0.004);
         if (delta >= onsetNeed && (now - micLastCountAt) >= MIC_COOLDOWN_MS) {
           micArmed = false;
           if (running && !countdownActive && !finished) {
@@ -1496,31 +1533,57 @@
     updateStatus(now);
   }
 
+  // Short 1-5ms rope slaps / landing thumps have a tiny RMS inside a 1024-sample (~21ms)
+  // window, so the energy level is max(rms, peak * 0.5). Returns { rms, peak, level }.
+  function micLevelFromFloat(buf, len) {
+    let sum = 0, peak = 0;
+    for (let i = 0; i < len; i++) {
+      const v = buf[i];
+      sum += v * v;
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+    }
+    const rms = Math.sqrt(sum / len);
+    return { rms: rms, peak: peak, level: Math.max(rms, peak * MIC_PEAK_WEIGHT) };
+  }
+  function micLevelFromBytes(buf, len) {
+    let sum = 0, peak = 0;
+    for (let i = 0; i < len; i++) {
+      const v = (buf[i] - 128) / 128;
+      sum += v * v;
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+    }
+    const rms = Math.sqrt(sum / len);
+    return { rms: rms, peak: peak, level: Math.max(rms, peak * MIC_PEAK_WEIGHT) };
+  }
+
   function runMicFrame(now) {
     tickFps(now);
     if (!micSynthetic) {
-      if (audioCtx && audioCtx.state === "suspended" && now - lastCtxResumeTry > 800) {
+      // iOS Safari: ctx can be "suspended" or "interrupted" — keep retrying resume.
+      if (audioCtx && audioCtx.state !== "running" && now - lastCtxResumeTry > 500) {
         lastCtxResumeTry = now;
         try { audioCtx.resume(); } catch (_) {}
       }
       if (micReady && micAnalyser) {
-        let rms = 0;
+        let lvl = { rms: 0, peak: 0, level: 0 };
         try {
           if (micAnalyser.getFloatTimeDomainData && micBuf) {
             micAnalyser.getFloatTimeDomainData(micBuf);
-            let sum = 0;
-            for (let i = 0; i < micBuf.length; i++) { const v = micBuf[i]; sum += v * v; }
-            rms = Math.sqrt(sum / micBuf.length);
+            lvl = micLevelFromFloat(micBuf, micBuf.length);
           } else if (micAnalyser.getByteTimeDomainData && micByteBuf) {
             micAnalyser.getByteTimeDomainData(micByteBuf);
-            let sum = 0;
-            for (let i = 0; i < micByteBuf.length; i++) { const v = (micByteBuf[i] - 128) / 128; sum += v * v; }
-            rms = Math.sqrt(sum / micByteBuf.length);
+            lvl = micLevelFromBytes(micByteBuf, micByteBuf.length);
           }
-        } catch (_) { rms = 0; }
-        processMicEnergy(rms, now, false);
+        } catch (_) { lvl = { rms: 0, peak: 0, level: 0 }; }
+        micLastRms = lvl.rms;
+        micLastPeak = lvl.peak;
+        processMicEnergy(lvl.level, now, false);
       } else {
         micEnergy = 0;
+        micLastRms = 0;
+        micLastPeak = 0;
         micOver = false;
         micThreshold = computeMicThreshold(getSens());
       }
@@ -2024,15 +2087,20 @@
     dot(32, jointColor, 4);
   }
 
-  // --- v5 mini diagnostic bar text ---
+  // --- v6 mini diagnostic bar text ---
   function buildDiagText(now) {
     if (mode === "mic") {
-      const parts = [APP_VERSION, "마이크"];
+      const ctxState = !audioCtx ? "off" : (audioCtx.state === "running" ? "run" : (audioCtx.state === "suspended" ? "sus" : (audioCtx.state === "interrupted" ? "int" : String(audioCtx.state || "?").slice(0, 3))));
+      let trackLive = false;
+      try { trackLive = !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) {}
+      const trkState = !micStream ? (micSimReady ? "sim" : "off") : (trackLive ? "live" : "end");
+      const parts = [APP_VERSION, "마이크(" + ctxState + "/" + trkState + ")"];
       if (!micReady && !micSimReady) {
         parts.push(micStarting ? "여는중" : (micError ? "권한필요" : "꺼짐"));
       } else {
         parts.push("소음:" + micNoiseFloor.toFixed(2));
         parts.push("음량:" + micEnergy.toFixed(2) + "/기준:" + micThreshold.toFixed(2));
+        parts.push("피크:" + micLastPeak.toFixed(2));
         if (now < micMuteUntil) parts.push("뮤트");
       }
       return parts.join(" · ");
@@ -2183,6 +2251,12 @@
     });
   });
 
+  // Any touch on the page also gives iOS Safari a fresh user gesture to resume a
+  // suspended/interrupted AudioContext (e.g. after a permission prompt or app switch).
+  window.addEventListener("pointerdown", () => {
+    if (audioCtx && audioCtx.state !== "running") ensureAudio();
+  }, true);
+
   toggleBtn.addEventListener("click", async () => {
     ensureAudio();               // unlock AudioContext inside user gesture (iOS Safari)
     if (countdownActive) {
@@ -2277,13 +2351,20 @@
         lastPoseError: lastPoseError,
         fps: fpsValue,
         camError: camError,
-        // --- v5 microphone mode ---
+        // --- v5/v6 microphone mode ---
         micReady: micReady,
         micStarting: micStarting,
         micError: micError,
         micConstraintMode: micConstraintMode,
         micNoiseFloor: micNoiseFloor,
         micEnergy: micEnergy,
+        micLastRms: micLastRms,
+        micLastPeak: micLastPeak,
+        micPeakWeight: MIC_PEAK_WEIGHT,
+        micGaugeMax: MIC_GAUGE_MAX,
+        audioCtxState: audioCtx ? audioCtx.state : "none",
+        hasSilentSink: !!micSilentGain,
+        micTrackLive: (function() { try { return !!(micStream && micStream.getAudioTracks && micStream.getAudioTracks().some(t => t.readyState === "live")); } catch (_) { return false; } })();
         micThreshold: micThreshold,
         micOver: micOver,
         micArmed: micArmed,
@@ -2313,6 +2394,16 @@
     injectMicEnergy: function(rms, nowMs) {
       micSynthetic = true;
       processMicEnergy(rms, nowMs === undefined ? performance.now() : nowMs, true);
+    },
+    // Feeds a raw sample buffer through the exact runMicFrame rms/peak math (tests).
+    injectMicSamples: function(samples, nowMs) {
+      micSynthetic = true;
+      const arr = Float32Array.from(samples || []);
+      const lvl = micLevelFromFloat(arr, arr.length || 1);
+      micLastRms = lvl.rms;
+      micLastPeak = lvl.peak;
+      processMicEnergy(lvl.level, nowMs === undefined ? performance.now() : nowMs, true);
+      return lvl;
     },
     setMicSynthetic: function(v) { micSynthetic = !!v; },
     setMicSimReady: function(v) { micSimReady = !!v; updateStatus(); },
