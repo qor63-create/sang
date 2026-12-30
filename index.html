@@ -251,6 +251,60 @@
     color: #cbd5e1;
   }
   .slider-row input { flex: 1; accent-color: var(--accent); }
+  #sensVal { min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Lift (jump height) gauge: live rise vs. trigger line */
+  .lift-gauge {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 54px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 4px;
+    background: rgba(11, 13, 16, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 14px;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .lift-gauge.hide { display: none; }
+  .lg-title { font-size: 10px; font-weight: 700; color: #cbd5e1; }
+  .lg-track {
+    position: relative;
+    width: 14px;
+    height: 128px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .lg-fill {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 100%;
+    border-radius: 7px;
+    background: rgba(163, 230, 53, 0.85);
+    transform: scaleY(0);
+    transform-origin: bottom;
+  }
+  .lg-fill.over { background: var(--accent); }
+  .lg-mark {
+    position: absolute;
+    left: -5px;
+    right: -5px;
+    height: 3px;
+    border-radius: 2px;
+    background: #fff;
+    box-shadow: 0 0 6px rgba(250, 204, 21, 0.9);
+    bottom: 25%;
+  }
+  .lg-val { font-size: 12px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
+  .lg-val.over { color: var(--accent); }
+  .lg-th { font-size: 9px; font-weight: 700; color: #fde047; white-space: nowrap; }
   .mode-note {
     display: flex;
     align-items: center;
@@ -293,6 +347,13 @@
       </div>
     </div>
 
+    <div id="liftGauge" class="lift-gauge hide">
+      <div class="lg-title">높이</div>
+      <div class="lg-track"><div id="lgFill" class="lg-fill"></div><div id="lgMark" class="lg-mark"></div></div>
+      <div id="lgVal" class="lg-val">0.0%</div>
+      <div id="lgTh" class="lg-th">기준 2.5%</div>
+    </div>
+
     <div class="hud-sub">
       <div class="pill" id="rpmDisplay">0 회/분</div>
       <div class="pill" id="statusPill">대기</div>
@@ -323,8 +384,8 @@
 
     <div class="slider-row">
       <span>민감도</span>
-      <input id="sens" type="range" min="1" max="5" step="1" value="3">
-      <span id="sensVal">보통(3)</span>
+      <input id="sens" type="range" min="1" max="10" step="1" value="7">
+      <span id="sensVal">7단계 · 2.5%</span>
     </div>
 
     <div id="modeNote" class="mode-note hide">
@@ -364,6 +425,11 @@
   const retryAiBtn = document.getElementById("retryAiBtn");
   const flipBtn = document.getElementById("flipBtn");
   const openCamBtn = document.getElementById("openCamBtn");
+  const liftGauge = document.getElementById("liftGauge");
+  const lgFill = document.getElementById("lgFill");
+  const lgMark = document.getElementById("lgMark");
+  const lgVal = document.getElementById("lgVal");
+  const lgTh = document.getElementById("lgTh");
 
   let stream = null;
   let facingMode = "user";
@@ -432,12 +498,59 @@
     } catch (_) {}
   }
 
-  const sensNames = { 1: "둔감(1)", 2: "낮음(2)", 3: "보통(3)", 4: "민감(4)", 5: "매우(5)" };
-  // Jump trigger threshold: fraction of leg length (hip->ankle) the ankles must rise above baseline
-  const jumpThreshMap = { 1: 0.14, 2: 0.10, 3: 0.07, 4: 0.05, 5: 0.035 };
+  // --- Sensitivity: 10 steps (1 = dull ... 10 = most sensitive) ---
+  // Threshold = fraction of leg length (hip -> foot) the feet must rise above the floor baseline.
+  const SENS_MIN = 1, SENS_MAX = 10, SENS_DEFAULT = 7;
+  const SENS_KEY = "dreamHapkido.jumpSens";
+  const GAUGE_MAX = 0.10;   // lift gauge full scale = 10% of leg length
+  const jumpThreshMap = {
+    1: 0.090, 2: 0.075, 3: 0.062, 4: 0.050, 5: 0.040,
+    6: 0.032, 7: 0.025, 8: 0.019, 9: 0.014, 10: 0.010
+  };
+  const sensNames = {
+    1: "매우 둔감", 2: "둔감", 3: "조금 둔감", 4: "보통보다 낮게", 5: "보통",
+    6: "조금 민감", 7: "민감", 8: "더 민감", 9: "매우 민감", 10: "최고 민감"
+  };
   // Fallback simple-motion thresholds (frame diff, 0-255)
-  const fallbackThreshMap = { 1: 30, 2: 24, 3: 18, 4: 13, 5: 9 };
-  sensInput.addEventListener("input", () => { sensVal.textContent = sensNames[sensInput.value]; });
+  const fallbackThreshMap = { 1: 34, 2: 30, 3: 26, 4: 22, 5: 18, 6: 15, 7: 12, 8: 10, 9: 8, 10: 6 };
+
+  function clampSens(v) {
+    v = Math.round(Number(v));
+    if (!isFinite(v)) v = SENS_DEFAULT;
+    return Math.max(SENS_MIN, Math.min(SENS_MAX, v));
+  }
+  function getSens() { return clampSens(sensInput.value); }
+  function readSavedSens() {
+    try {
+      const raw = localStorage.getItem(SENS_KEY);
+      if (raw !== null) {
+        const v = Number(raw);
+        if (v >= SENS_MIN && v <= SENS_MAX) return Math.round(v);
+      }
+    } catch (_) {}
+    return SENS_DEFAULT;
+  }
+  function updateSensUi() {
+    const v = getSens();
+    const th = jumpThreshMap[v];
+    sensVal.textContent = v + "단계 · " + (th * 100).toFixed(1) + "%";
+    sensInput.title = sensNames[v];
+    if (lgTh) lgTh.textContent = "기준 " + (th * 100).toFixed(1) + "%";
+    if (lgMark) lgMark.style.bottom = (Math.min(1, th / GAUGE_MAX) * 100).toFixed(1) + "%";
+  }
+  function setSens(v) {
+    sensInput.value = String(clampSens(v));
+    updateSensUi();
+    updateGauge();
+  }
+  sensInput.value = String(readSavedSens());
+  updateSensUi();
+  sensInput.addEventListener("input", () => {
+    const v = getSens();
+    try { localStorage.setItem(SENS_KEY, String(v)); } catch (_) {}
+    updateSensUi();
+    updateGauge();
+  });
 
   // --- Detection mode state ---
   let source = "loading";      // "loading" | "ai" | "fallback"
@@ -453,9 +566,9 @@
 
   // --- Jump state machine (baseline + airborne/landed cycle) ---
   const st = {
-    baseY: null,          // floor/ankle baseline y (normalized by video height)
+    baseY: null,          // floor/foot baseline y (normalized by video height)
     baseX: null,
-    legLen: null,         // hip-mid -> ankle-mid distance in height-normalized units
+    legLen: null,         // hip-mid -> foot-mid distance in height-normalized units
     smoothY: null,
     smoothX: null,
     calibStart: 0,
@@ -467,7 +580,13 @@
     bandSince: 0,
     lowerSince: 0,
     lastSeenAt: 0,
-    lastCountAt: 0
+    lastCountAt: 0,
+    jumpFlashAt: 0,       // timestamp of the last counted jump (footprint flash)
+    riseRatio: 0,         // live lift as fraction of leg length (for gauge)
+    upThresh: 0.025,
+    footScreen: null,     // detected foot positions in video-normalized units
+    litLeft: false,
+    litRight: false
   };
 
   function resetTracking() {
@@ -485,6 +604,12 @@
     st.bandSince = 0;
     st.lowerSince = 0;
     st.lastSeenAt = 0;
+    st.jumpFlashAt = 0;
+    st.riseRatio = 0;
+    st.footScreen = null;
+    st.litLeft = false;
+    st.litRight = false;
+    if (liftGauge) liftGauge.classList.add("hide");
   }
 
   // --- Countdown (3, 2, 1, GO!) ---
@@ -674,7 +799,11 @@
     source = "fallback";
     landmarker = null;
     resetFallbackMotion();
+    st.footScreen = null;
+    st.litLeft = false;
+    st.litRight = false;
     clearOverlay();
+    if (liftGauge) liftGauge.classList.add("hide");
     updateModeNote();
     updateStatus();
   }
@@ -803,72 +932,114 @@
       }
     }
     prevFrame = img;
+    drawSkeleton(null, false, now);
     updateStatus(now);
   }
 
   // --- Pose processing: baseline, rise ratio, airborne/landed state machine ---
+  const LOWER_VIS = 0.35;           // relaxed visibility cutoff for fast-moving legs
+  const UPPER_VIS = 0.45;
+  const COUNT_COOLDOWN_MS = 180;    // min interval between counted jumps
+  const SEEN_GRACE_MS = 1800;       // long absence -> recalibrate
+  const AIRBORNE_GRACE_MS = 600;    // stay airborne through brief missed frames
+
   function processPose(lm, nowMs, vw, vh) {
     const AR = vw / vh;
-    const isVis = (i) => {
+    const isVis = (i, cut) => {
       const p = lm && lm[i];
       if (!p) return false;
       const v = (p.visibility === undefined) ? 1 : p.visibility;
-      return v > 0.45 && p.x >= -0.03 && p.x <= 1.03 && p.y >= -0.05 && p.y <= 1.05;
+      return v > cut && p.x >= -0.05 && p.x <= 1.05 && p.y >= -0.08 && p.y <= 1.08;
+    };
+    const visOf = (i) => {
+      const p = lm && lm[i];
+      if (!p) return -1;
+      return (p.visibility === undefined) ? 1 : p.visibility;
     };
 
-    const ankleIds = [27, 28].filter(isVis);
+    // Lower-body foot point per side: the most visible of ankle (27/28), heel (29/30),
+    // toe (31/32). Ankle gets a small bonus so it stays the steadiest reference when
+    // visibility is similar.
+    const LEFT_FOOT = [27, 29, 31], RIGHT_FOOT = [28, 30, 32];
+    const ANKLE_BONUS = [0.10, 0.05, 0.0];
+    function pickFoot(ids) {
+      let best = null, bestScore = -1;
+      for (let k = 0; k < ids.length; k++) {
+        const i = ids[k];
+        if (!isVis(i, LOWER_VIS)) continue;
+        const score = visOf(i) + ANKLE_BONUS[k];
+        if (score > bestScore) { bestScore = score; best = i; }
+      }
+      return best;
+    }
+    const lf = pickFoot(LEFT_FOOT);
+    const rf = pickFoot(RIGHT_FOOT);
 
-    if (ankleIds.length === 0) {
-      if (st.airborne) { st.airborne = false; st.overFrames = 0; st.underFrames = 0; }
-      if (st.lastSeenAt && nowMs - st.lastSeenAt > 1800) {
+    if (lf === null && rf === null) {
+      // Feet not seen this frame (motion blur / out of frame). Keep the airborne state
+      // for a short grace so a missed frame at the top of a fast jump does not swallow it.
+      if (st.airborne && st.lastSeenAt && nowMs - st.lastSeenAt > AIRBORNE_GRACE_MS) {
+        st.airborne = false;
+        st.overFrames = 0;
+      }
+      if (st.lastSeenAt && nowMs - st.lastSeenAt > SEEN_GRACE_MS) {
         // long absence: recalibrate when the person comes back
         if (st.baseY !== null || st.smoothY !== null) {
           st.baseY = null; st.baseX = null; st.legLen = null;
           st.smoothY = null; st.smoothX = null;
           st.calibSamples = []; st.calibStart = 0; st.calibrating = false;
           st.bandSince = 0; st.lowerSince = 0;
+          st.airborne = false; st.riseRatio = 0;
         }
       }
-      drawSkeleton(lm, st.airborne);
+      if (st.lastSeenAt && nowMs - st.lastSeenAt > 200) st.riseRatio = 0;
+      st.footScreen = null;
+      st.litLeft = false;
+      st.litRight = false;
+      drawSkeleton(lm, st.airborne, nowMs);
+      updateGauge();
       updateStatus(nowMs);
       return;
     }
 
     st.lastSeenAt = nowMs;
 
-    let ax = 0, ay = 0;
-    for (const i of ankleIds) { ax += lm[i].x * AR; ay += lm[i].y; }
-    ax /= ankleIds.length;
-    ay /= ankleIds.length;
+    let ax = 0, ay = 0, cnt = 0;
+    if (lf !== null) { ax += lm[lf].x * AR; ay += lm[lf].y; cnt++; }
+    if (rf !== null) { ax += lm[rf].x * AR; ay += lm[rf].y; cnt++; }
+    ax /= cnt; ay /= cnt;
 
+    // Light smoothing is kept for drawing only; jump detection uses the raw value so a
+    // single-frame apex is not averaged away.
     if (st.smoothY === null) { st.smoothY = ay; st.smoothX = ax; }
     else {
-      const a = 0.5;
-      st.smoothY += (ay - st.smoothY) * a;
-      st.smoothX += (ax - st.smoothX) * a;
+      st.smoothY += (ay - st.smoothY) * 0.5;
+      st.smoothX += (ax - st.smoothX) * 0.5;
     }
-    const sy = st.smoothY;
-    const sx = st.smoothX;
+    const sx = ax;
+    const sy = ay;
 
-    // Leg length (hip midpoint -> ankle midpoint) in height-normalized units
-    const hipIds = [23, 24].filter(isVis);
+    // Leg length (hip midpoint -> foot midpoint) in height-normalized units
     let rawLeg = null;
-    if (hipIds.length) {
-      let hx = 0, hy = 0;
-      for (const i of hipIds) { hx += lm[i].x * AR; hy += lm[i].y; }
-      hx /= hipIds.length; hy /= hipIds.length;
+    if (isVis(23, UPPER_VIS) || isVis(24, UPPER_VIS)) {
+      let hx = 0, hy = 0, hc = 0;
+      if (isVis(23, UPPER_VIS)) { hx += lm[23].x * AR; hy += lm[23].y; hc++; }
+      if (isVis(24, UPPER_VIS)) { hx += lm[24].x * AR; hy += lm[24].y; hc++; }
+      hx /= hc; hy /= hc;
       const d = Math.hypot(sx - hx, sy - hy);
       if (d > 0.08 && d < 0.9) rawLeg = d;
     }
     if (st.legLen === null) {
-      st.legLen = rawLeg || 0.4;
+      st.legLen = rawLeg || 0.42;
     } else if (rawLeg !== null && !st.airborne) {
       st.legLen += (rawLeg - st.legLen) * 0.05;
     }
     st.legLen = Math.min(0.85, Math.max(0.12, st.legLen));
 
-    const upThresh = jumpThreshMap[Number(sensInput.value)] || 0.07;
-    const landThresh = upThresh * 0.35;
+    const sens = getSens();
+    const upThresh = jumpThreshMap[sens] || 0.025;
+    const landThresh = Math.max(upThresh * 0.45, 0.004);
+    st.upThresh = upThresh;
 
     // --- Calibration: short baseline capture on first detection (~0.8s) ---
     if (st.baseY === null || st.calibrating) {
@@ -886,79 +1057,170 @@
       } else {
         st.calibrating = true;
       }
-      drawSkeleton(lm, false);
+      st.footScreen = {
+        left: lf !== null ? { x: lm[lf].x, y: lm[lf].y } : null,
+        right: rf !== null ? { x: lm[rf].x, y: lm[rf].y } : null
+      };
+      drawSkeleton(lm, false, nowMs);
+      updateGauge();
       updateStatus(nowMs);
       return;
     }
 
-    const rise = st.baseY - sy;                 // positive = ankle higher than baseline
+    const rise = st.baseY - sy;                 // positive = foot higher than baseline
     const riseRatio = rise / st.legLen;
+    st.riseRatio = riseRatio;
 
     if (st.airborne) {
       if (riseRatio <= landThresh) {
-        st.underFrames += 1;
-        if (st.underFrames >= 2) {
-          st.airborne = false;
-          st.underFrames = 0;
-          st.overFrames = 0;
-          st.bandSince = 0;
-          // re-anchor baseline gently to the landing height
-          st.baseY += (sy - st.baseY) * 0.5;
-          st.baseX += (sx - st.baseX) * 0.5;
-          if (running && !countdownActive && (nowMs - st.lastCountAt) >= 250) {
-            st.lastCountAt = nowMs;
-            count += 1;
-            beep(880, 0.045);
-            flashHit();
-            render();
-          }
+        // Landed: 1 frame is enough (a short 100ms air time may only give one landing frame)
+        st.airborne = false;
+        st.underFrames = 0;
+        st.overFrames = 0;
+        st.bandSince = 0;
+        // Follow the floor only when the landed foot is lower than the old baseline;
+        // never pull the baseline up to a foot that is still descending.
+        if (sy > st.baseY) st.baseY += (sy - st.baseY) * 0.35;
+        st.baseX += (sx - st.baseX) * 0.15;
+        if (running && !countdownActive && (nowMs - st.lastCountAt) >= COUNT_COOLDOWN_MS) {
+          st.lastCountAt = nowMs;
+          st.jumpFlashAt = nowMs;
+          count += 1;
+          beep(880, 0.045);
+          flashHit();
+          render();
         }
       } else {
         st.underFrames = 0;
       }
+    } else if (riseRatio > upThresh) {
+      // 1 frame above the line = airborne (jump-rope apex can last a single frame)
+      st.airborne = true;
+      st.overFrames = 0;
+      st.underFrames = 0;
+      st.bandSince = 0;
+      st.lowerSince = 0;
     } else {
-      if (riseRatio > upThresh) {
-        st.overFrames += 1;
-        st.bandSince = 0;
-        if (st.overFrames >= 2) {
-          st.airborne = true;
-          st.overFrames = 0;
-          st.underFrames = 0;
+      // --- baseline (floor) tracking while grounded ---
+      if (riseRatio < -0.05) {
+        // feet clearly lower than baseline: person came closer / lowered feet -> follow after 250ms
+        if (!st.lowerSince) st.lowerSince = nowMs;
+        if (nowMs - st.lowerSince > 250) {
+          st.baseY += (sy - st.baseY) * 0.2;
+          st.baseX += (sx - st.baseX) * 0.1;
         }
       } else {
-        st.overFrames = 0;
-        if (riseRatio < -0.2) {
-          // ankle far lower than baseline: person moved closer / lowered -> follow after 250ms
-          if (!st.lowerSince) st.lowerSince = nowMs;
-          if (nowMs - st.lowerSince > 250) {
-            st.baseY += (sy - st.baseY) * 0.2;
-            st.baseX += (sx - st.baseX) * 0.1;
-          }
-        } else {
-          st.lowerSince = 0;
-        }
-        if (riseRatio > 0.45 * upThresh) {
-          // hovering below trigger for long = slow drift (stepping back), not a jump
-          if (!st.bandSince) st.bandSince = nowMs;
-          if (nowMs - st.bandSince > 600) {
-            st.baseY += (sy - st.baseY) * 0.08;
-            st.baseX += (sx - st.baseX) * 0.04;
-          }
-        } else {
-          st.bandSince = 0;
-          const a = riseRatio < 0 ? 0.08 : 0.04;
-          st.baseY += (sy - st.baseY) * a;
+        st.lowerSince = 0;
+        if (riseRatio <= Math.min(0.006, upThresh * 0.3)) {
+          // standing on the baseline: very slow EMA
+          st.baseY += (sy - st.baseY) * 0.05;
           st.baseX += (sx - st.baseX) * 0.02;
+        } else {
+          // ascending / hovering above the line: freeze baseY so it cannot chase the jump.
+          // Only a long calm hover below the trigger counts as drift (stepped back).
+          if (!st.bandSince) st.bandSince = nowMs;
+          if (riseRatio < upThresh && nowMs - st.bandSince > 1500) {
+            st.baseY += (sy - st.baseY) * 0.04;
+            st.baseX += (sx - st.baseX) * 0.02;
+          }
         }
       }
     }
 
-    drawSkeleton(lm, st.airborne);
+    st.footScreen = {
+      left: lf !== null ? { x: lm[lf].x, y: lm[lf].y } : null,
+      right: rf !== null ? { x: lm[rf].x, y: lm[rf].y } : null
+    };
+
+    drawSkeleton(lm, st.airborne, nowMs);
+    updateGauge();
     updateStatus(nowMs);
   }
 
-  // --- Skeleton overlay drawing (hips -> knees -> ankles -> feet) ---
-  function drawSkeleton(lm, airborne) {
+  // --- Lift gauge (DOM): live rise vs. trigger line ---
+  function updateGauge() {
+    if (!liftGauge) return;
+    if (source === "fallback" || st.baseY === null || st.calibrating) {
+      liftGauge.classList.add("hide");
+      return;
+    }
+    liftGauge.classList.remove("hide");
+    const th = jumpThreshMap[getSens()] || 0.025;
+    const rr = st.riseRatio || 0;
+    const frac = Math.max(0, Math.min(1, rr / GAUGE_MAX));
+    const over = rr > th;
+    lgFill.style.transform = "scaleY(" + frac.toFixed(3) + ")";
+    lgFill.classList.toggle("over", over);
+    lgMark.style.bottom = (Math.min(1, th / GAUGE_MAX) * 100).toFixed(1) + "%";
+    const pct = (Math.max(0, rr) * 100).toFixed(1) + "%";
+    if (lgVal.textContent !== pct) lgVal.textContent = pct;
+    lgVal.classList.toggle("over", over);
+  }
+
+  // --- Footprint guide (canvas shapes) ---
+  // Foot silhouette in a 100 x 152 box, toes up (centered near 50, 80).
+  const FOOT_PATH = new Path2D("M50 6 C70 6 86 20 86 40 C86 56 78 64 74 76 C70 88 68 98 64 112 C60 124 62 138 56 148 C50 158 36 160 28 152 C18 142 20 126 26 112 C32 98 34 86 28 74 C20 60 14 50 14 36 C14 18 28 6 50 6 Z");
+
+  function footprintLayout(cw, ch) {
+    const h = Math.max(40, Math.min(78, Math.min(cw, ch) * 0.105));
+    const cy = Math.min(ch * 0.78, ch - 74 - h * 0.5);   // stay clear of the bottom HUD
+    return {
+      h: h,
+      cy: cy,
+      cxL: cw * 0.38,
+      cxR: cw * 0.62,
+      matchR: Math.max(cw * 0.14, h * 1.05)
+    };
+  }
+
+  function drawFootprint(cx, cy, fp, rot, flip, lit, hot, bounce) {
+    const s = (fp.h / 152) * (bounce || 1);
+    octx.save();
+    octx.translate(cx, cy);
+    octx.rotate(rot);
+    octx.scale(s * (flip ? -1 : 1), s);
+    octx.translate(-50, -80);
+    if (lit || hot) {
+      octx.shadowColor = hot ? "rgba(250, 204, 21, 0.9)" : "rgba(163, 230, 53, 0.9)";
+      octx.shadowBlur = 12;
+    }
+    octx.fillStyle = hot ? "rgba(250, 204, 21, 0.36)"
+                   : lit ? "rgba(163, 230, 53, 0.28)"
+                   : "rgba(250, 204, 21, 0.10)";
+    octx.fill(FOOT_PATH);
+    octx.shadowBlur = 0;
+    octx.lineWidth = 2.4 / s;
+    octx.setLineDash(lit || hot ? [] : [7 / s, 5 / s]);
+    octx.strokeStyle = hot ? "#facc15" : lit ? "#a3e635" : "rgba(255, 255, 255, 0.62)";
+    octx.stroke(FOOT_PATH);
+    octx.restore();
+  }
+
+  function drawPill(text, x, y, fontSize, color, bg) {
+    octx.save();
+    octx.font = "800 " + fontSize + "px -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif";
+    octx.textAlign = "center";
+    octx.textBaseline = "middle";
+    const tw = octx.measureText(text).width;
+    const pw = tw + fontSize * 1.2;
+    const ph = fontSize * 1.75;
+    const r = ph / 2;
+    octx.fillStyle = bg;
+    octx.beginPath();
+    octx.moveTo(x - pw / 2 + r, y - ph / 2);
+    octx.arcTo(x + pw / 2, y - ph / 2, x + pw / 2, y + ph / 2, r);
+    octx.arcTo(x + pw / 2, y + ph / 2, x - pw / 2, y + ph / 2, r);
+    octx.arcTo(x - pw / 2, y + ph / 2, x - pw / 2, y - ph / 2, r);
+    octx.arcTo(x - pw / 2, y - ph / 2, x + pw / 2, y - ph / 2, r);
+    octx.closePath();
+    octx.fill();
+    octx.fillStyle = color;
+    octx.fillText(text, x, y + 1);
+    octx.restore();
+  }
+
+  // --- Skeleton overlay drawing (hips -> knees -> ankles -> feet) + footprint guide ---
+  function drawSkeleton(lm, airborne, nowMs) {
     const cw = overlay.clientWidth;
     const ch = overlay.clientHeight;
     if (!cw || !ch) return;
@@ -971,7 +1233,7 @@
     }
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     octx.clearRect(0, 0, cw, ch);
-    if (!lm) return;
+    if (nowMs === undefined) nowMs = performance.now();
 
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
@@ -986,6 +1248,40 @@
       return mirror ? cw - px : px;
     };
     const toY = (y) => oy + y * dh;
+
+    // --- Footprint guide: always drawn at the bottom center ---
+    const fp = footprintLayout(cw, ch);
+    let litL = false, litR = false;
+    if (st.footScreen && (st.footScreen.left || st.footScreen.right)) {
+      const feet = [];
+      if (st.footScreen.left) feet.push({ x: toX(st.footScreen.left.x), y: toY(st.footScreen.left.y) });
+      if (st.footScreen.right) feet.push({ x: toX(st.footScreen.right.x), y: toY(st.footScreen.right.y) });
+      for (const f of feet) {
+        if (f.y < ch * 0.45) continue;
+        const dL = Math.hypot(f.x - fp.cxL, f.y - fp.cy);
+        const dR = Math.hypot(f.x - fp.cxR, f.y - fp.cy);
+        if (Math.min(dL, dR) > fp.matchR) continue;
+        if (dL <= dR) litL = true; else litR = true;
+      }
+    }
+    st.litLeft = litL;
+    st.litRight = litR;
+    const flashAge = st.jumpFlashAt ? (nowMs - st.jumpFlashAt) : Infinity;
+    const flashing = flashAge >= 0 && flashAge < 280;
+    const bounce = flashing ? 1 + 0.14 * Math.sin(Math.PI * (flashAge / 280)) : 1;
+    const hot = flashing || airborne;
+    drawFootprint(fp.cxL, fp.cy, fp, -0.10, false, litL, hot, bounce);
+    drawFootprint(fp.cxR, fp.cy, fp, 0.10, true, litR, hot, bounce);
+    const bothLit = litL && litR;
+    const fs = Math.max(12, Math.round(Math.min(cw, ch) * 0.032));
+    const labelText = bothLit ? "발 위치 OK!" : "여기에 발 맞추기";
+    drawPill(
+      labelText, cw / 2, fp.cy - fp.h * 0.5 - fs * 1.3, fs,
+      flashing ? "#facc15" : (bothLit ? "#a3e635" : "rgba(255, 255, 255, 0.95)"),
+      "rgba(11, 13, 16, 0.66)"
+    );
+
+    if (!lm) return;
     const ok = (i) => {
       const p = lm[i];
       if (!p) return false;
@@ -1175,6 +1471,8 @@
   // Debug hook (for verification / diagnostics)
   window.__jumpCounter = {
     state: function() {
+      const sens = getSens();
+      const upThresh = jumpThreshMap[sens] || 0.025;
       return {
         source: source,
         ready: !!landmarker,
@@ -1189,16 +1487,36 @@
         legLen: st.legLen,
         airborne: st.airborne,
         calibrating: st.calibrating,
-        fallbackReason: fallbackReason
+        fallbackReason: fallbackReason,
+        sens: sens,
+        upThresh: upThresh,
+        landThresh: Math.max(upThresh * 0.45, 0.004),
+        riseRatio: st.riseRatio,
+        lastCountAt: st.lastCountAt,
+        litLeft: !!st.litLeft,
+        litRight: !!st.litRight,
+        gaugeVisible: !liftGauge.classList.contains("hide"),
+        gaugeText: lgVal.textContent,
+        gaugeFill: lgFill.style.transform,
+        gaugeOver: lgFill.classList.contains("over"),
+        gaugeThreshText: lgTh.textContent,
+        gaugeMarkBottom: lgMark.style.bottom,
+        sensValText: sensVal.textContent,
+        flashActive: !!(st.jumpFlashAt && performance.now() - st.jumpFlashAt < 280)
       };
     },
     simulatePose: function(lm, nowMs) {
       processPose(lm, nowMs === undefined ? performance.now() : nowMs, 640, 480);
-    }
+    },
+    setSens: function(v) { setSens(v); },
+    setRunning: function(v) { running = !!v; if (running) finished = false; render(); updateStatus(); },
+    setSource: function(s) { source = s; updateModeNote(); updateStatus(); },
+    resetTracking: function() { resetTracking(); updateGauge(); }
   };
 
   render();
   updateModeNote();
+  updateSensUi();
   updateStatus();
   ensureLoop();
   loadModel();
